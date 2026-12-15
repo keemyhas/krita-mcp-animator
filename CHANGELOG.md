@@ -2,6 +2,14 @@
 
 All notable changes to `krita-mcp-animator` are documented here.
 
+## [1.4.0] - 2026-12-15
+
+### Added
+- **One-Command Plug-and-Play Setup (`setup.mjs` / `npx -y github:keemyhas/krita-mcp-animator --setup`)**:
+  - Automatically installs the Krita Python Bridge plugin across Windows, macOS, and Linux, pre-enables `enable_krita_mcp_bridge=true` in `kritarc`, installs the bundled Agent Skill + 4 Krita craft references, and auto-registers `"krita"` in detected MCP configs (Antigravity, Claude Desktop, Cursor) with `.bak` backups.
+  - Added `--check` health diagnostic (`node setup.mjs --check`) and `--dry-run` preview mode.
+- **Studio Hero Demo in README**: Added `assets/studio-demo.gif` showcasing the 220-frame *"The Rogue Reflection"* Studio Edition animation right at the top of the repository.
+
 ## [1.3.0] - 2026-12-15
 
 ### Added

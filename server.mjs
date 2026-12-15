@@ -8,8 +8,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REFS_DIR = path.join(__dirname, "skills", "krita-mcp-animator", "references");
 const BRIDGE_URL = (process.env.KRITA_BRIDGE_URL || "http://127.0.0.1:5678").replace(/\/+$/, "");
 const PROTOCOL_VERSION = "2024-11-05";
-const SERVER_INFO = { name: "krita-mcp-animator", version: "1.3.0" };
+const SERVER_INFO = { name: "krita-mcp-animator", version: "1.4.0" };
 const FETCH_TIMEOUT_MS = 125_000;
+
+// One-command CLI setup mode: `npx -y github:keemyhas/krita-mcp-animator --setup`
+const cliArgs = process.argv.slice(2);
+if (cliArgs.includes("--setup") || cliArgs.includes("--install") || cliArgs.includes("--check")) {
+  const { runSetup } = await import("./setup.mjs");
+  await runSetup(cliArgs);
+  process.exit(0);
+}
 
 const RESOURCES = [
   {

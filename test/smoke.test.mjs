@@ -6,11 +6,15 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
 const serverPath = path.join(rootDir, "server.mjs");
+const setupPath = path.join(rootDir, "setup.mjs");
 const bridgePath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "bridge.py");
 
-// 1. Node syntax check
+// 1. Node syntax check + setup dry-run check
 execFileSync(process.execPath, ["--check", serverPath], { stdio: "inherit" });
-console.log("[PASS] server.mjs syntax valid");
+execFileSync(process.execPath, ["--check", setupPath], { stdio: "inherit" });
+const dryOut = execFileSync(process.execPath, [serverPath, "--setup", "--dry-run"], { encoding: "utf8" });
+assert.ok(dryOut.includes("DRY RUN") && dryOut.includes("[1/3]"), "setup --dry-run failed");
+console.log("[PASS] server.mjs & setup.mjs syntax + --setup --dry-run valid");
 
 // 2. Python syntax check (if python3 or python is available)
 let pyChecked = false;

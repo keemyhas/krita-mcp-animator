@@ -6,11 +6,18 @@
 
 A **zero-dependency Node.js MCP (Model Context Protocol) server**, **Qt main-thread-safe Krita 5 Python bridge plugin**, and **Agent Skill** for AI-driven 2D scene illustration, Bezier/SVG/raster painting, layer compositing, inline canvas vision feedback, **frame-by-frame 2D animation**, **game sprite sheets**, and **GIF/MP4 rendering**.
 
-| Character Animation (24 frames, 12 fps) | Motion Graphics Loop (16 frames, 12 fps) |
+![The Rogue Reflection — 220-Frame Studio Edition Animated Live in Krita](./assets/studio-demo.gif)
+
+*Above: **"The Rogue Reflection"** — 220 frames @ 24 fps animated live in Krita 5.3.1 using `krita-mcp-animator` v1.4 (chroma-keyed character sprites, trapezoidal Inherit Alpha mirror clipping, dynamic camera snap-zooms, hand-drawn FX smears, cinema film grain/vignette grade, and synced SFX).*
+
+<details>
+<summary>More Live Demos (Procedural Character & Motion Graphics)</summary>
+
+| Lo-Fi Artist at Desk (24 frames, 12 fps) | Twilight Orb Loop (16 frames, 12 fps) |
 | :---: | :---: |
 | ![Artist Working on Krita](./assets/artist-demo.gif) | ![Twilight Orb Animation](./assets/demo.gif) |
 
-*Both animations were drawn, visually inspected, and rendered live in Krita 5.3.1 using `krita-mcp-animator`.*
+</details>
 
 ---
 
@@ -64,9 +71,34 @@ A **zero-dependency Node.js MCP (Model Context Protocol) server**, **Qt main-thr
 
 ---
 
-## Quick Start
+## Quick Start (1-Command Plug-and-Play)
 
-### 1. Install the Krita Bridge Plugin
+> **Prerequisites:** **Krita 5+** and **Node.js 20+** (plus `ffmpeg` on PATH if you want MP4/GIF export). Zero `npm install`, zero Python virtualenvs, zero API keys required.
+
+### Option A: One-Command Auto-Setup (Recommended)
+Run this single command on **Windows, macOS, or Linux**:
+
+```bash
+npx -y github:keemyhas/krita-mcp-animator --setup
+```
+
+*(Or if you already cloned the repo: `node setup.mjs`.)*
+
+What `--setup` automatically does for you:
+1. Installs the **Krita MCP Bridge** plugin into your OS's `pykrita` directory and pre-enables `enable_krita_mcp_bridge=true` in `kritarc`.
+2. Installs the server runtime cleanly and auto-registers `"krita"` in detected MCP configs (**Antigravity**, **Claude Desktop**, **Cursor**) with a `.bak` backup.
+3. Installs the bundled **Agent Skill** + 4 Krita craft reference guides into detected skill folders.
+
+Then simply **launch (or restart) Krita** and reload MCP servers in your AI client! Verify everything anytime with:
+```bash
+npx -y github:keemyhas/krita-mcp-animator --check
+```
+
+---
+
+### Option B: Manual Install (If You Prefer Full Control)
+
+#### 1. Install the Krita Bridge Plugin
 
 **Windows (PowerShell):**
 ```powershell
@@ -85,7 +117,7 @@ Verify the bridge is running:
 curl http://127.0.0.1:5678/health
 ```
 
-### 2. Register the MCP Server
+#### 2. Register the MCP Server
 
 **Antigravity / Claude Desktop / Cursor (`mcp_config.json`):**
 ```json
@@ -114,7 +146,7 @@ curl http://127.0.0.1:5678/health
 
 *(Override the bridge URL via `KRITA_BRIDGE_URL`; defaults to `http://127.0.0.1:5678`.)*
 
-### 3. (Optional) Install the Bundled Agent Skill
+#### 3. (Optional) Install the Bundled Agent Skill
 
 Copy [`skills/krita-mcp-animator`](./skills/krita-mcp-animator) into your agent's skills folder (e.g. `~/.gemini/config/skills/`, `~/.claude/skills/`, or `.agents/skills/`) so your AI agent automatically follows 2D animation principles, layer staging, and visual QA loops.
 
