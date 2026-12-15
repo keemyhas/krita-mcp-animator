@@ -1,0 +1,24 @@
+{
+  "name": "krita-mcp-animator",
+  "version": "1.0.0",
+  "description": "Zero-dependency MCP server + Krita 5 Python bridge plugin for AI-driven 2D scene drawing, SVG/raster painting, layer compositing, inline canvas vision, and frame-by-frame animation.",
+  "type": "module",
+  "main": "server.mjs",
+  "bin": {
+    "krita-mcp-animator": "./server.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "krita",
+    "mcp",
+    "model-context-protocol",
+    "2d-animation",
+    "digital-art",
+    "ai-agent",
+    "svg",
+    "painting"
+  ],
+  "license": "MIT"
+}

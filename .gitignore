@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+demo_frames/
+demo_preview.png
+demo_anim.mp4
+.DS_Store
+Thumbs.db

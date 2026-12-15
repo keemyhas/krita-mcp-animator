@@ -1,0 +1,661 @@
+import process from "node:process";
+
+const BRIDGE_URL = (process.env.KRITA_BRIDGE_URL || "http://127.0.0.1:5678").replace(/\/+$/, "");
+const PROTOCOL_VERSION = "2024-11-05";
+const SERVER_INFO = { name: "krita-mcp", version: "1.0.0" };
+const FETCH_TIMEOUT_MS = 35_000;
+
+function log(...args) {
+  try {
+    process.stderr.write(`[krita-mcp] ${args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ")}\n`);
+  } catch {
+    // ignore
+  }
+}
+
+function unreachableMessage() {
+  return (
+    `Krita MCP bridge is not reachable at ${BRIDGE_URL}. ` +
+    `Please launch Krita (\`C:\\Program Files\\Krita (x64)\\bin\\krita.exe\`) and ensure the ` +
+    `'Krita MCP Bridge' plugin is enabled under Settings -> Configure Krita -> Python Plugin Manager.`
+  );
+}
+
+function textContent(text) {
+  return { type: "text", text: String(text) };
+}
+
+function errorResult(text) {
+  return { content: [textContent(text)], isError: true };
+}
+
+function okResult(text) {
+  return { content: [textContent(text)] };
+}
+
+function stringifyResult(data) {
+  if (typeof data === "string") return data;
+  try {
+    return JSON.stringify(data, null, 2);
+  } catch {
+    return String(data);
+  }
+}
+
+async function bridgeRequest(method, path, body) {
+  const url = `${BRIDGE_URL}${path}`;
+  const init = {
+    method,
+    headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  };
+  if (body !== undefined && method !== "GET") {
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+
+  let res;
+  try {
+    res = await fetch(url, init);
+  } catch (err) {
+    const code = err?.cause?.code || err?.code || "";
+    const name = err?.name || "";
+    if (
+      code === "ECONNREFUSED" ||
+      code === "ENOTFOUND" ||
+      code === "EHOSTUNREACH" ||
+      code === "ECONNRESET" ||
+      name === "TimeoutError" ||
+      name === "AbortError" ||
+      /fetch failed/i.test(String(err?.message || ""))
+    ) {
+      if (name === "TimeoutError" || name === "AbortError") {
+        return { ok: false, error: `Request to Krita MCP bridge at ${BRIDGE_URL} timed out after ${FETCH_TIMEOUT_MS}ms.` };
+      }
+      return { ok: false, error: unreachableMessage() };
+    }
+    return { ok: false, error: `Failed to contact Krita MCP bridge at ${BRIDGE_URL}: ${err?.message || String(err)}` };
+  }
+
+  const raw = await res.text().catch(() => "");
+  let parsed = null;
+  if (raw) {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!res.ok) {
+    const detail =
+      (parsed && (parsed.error || parsed.message)) ||
+      (raw && raw.slice(0, 2000)) ||
+      `HTTP ${res.status} ${res.statusText}`;
+    return { ok: false, error: `Krita bridge error (HTTP ${res.status}): ${typeof detail === "string" ? detail : stringifyResult(detail)}` };
+  }
+
+  if (parsed === null) {
+    return { ok: true, data: raw };
+  }
+  return { ok: true, data: parsed };
+}
+
+const TOOLS = [
+  {
+    name: "krita_health",
+    description:
+      "Check whether the Krita MCP bridge plugin is running and responsive. Returns bridge status and basic Krita info. Use this first to verify connectivity.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_get_scene",
+    description:
+      "Get the current Krita scene/document state: active document name, dimensions, resolution, color space, and the full layer tree (names, types, visibility, opacity, blending modes).",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_create_document",
+    description:
+      "Create a new Krita document with the given name, pixel dimensions, resolution (DPI), and optional background color.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Document name." },
+        width: { type: "integer", minimum: 1, description: "Canvas width in pixels." },
+        height: { type: "integer", minimum: 1, description: "Canvas height in pixels." },
+        resolution: { type: "number", minimum: 1, description: "Resolution in DPI (e.g. 300)." },
+        bgColor: {
+          type: "string",
+          description: "Optional background color as hex (e.g. '#ffffff') or CSS color name.",
+        },
+      },
+      required: ["width", "height"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_open_document",
+    description: "Open an existing image/document file from disk in Krita by absolute path.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Absolute path to the file to open." },
+      },
+      required: ["path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_export_scene",
+    description:
+      "Export the current document to a file on disk. Supports formats such as png, jpg, jpeg, webp, tif, tiff, bmp, psd, kra.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Absolute output file path." },
+        format: {
+          type: "string",
+          description: "Output format/extension, e.g. 'png', 'jpg', 'webp', 'kra'.",
+        },
+      },
+      required: ["path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_capture_canvas",
+    description:
+      "Capture a PNG snapshot of the current canvas (optionally downscaled to maxWidth) and return it as an image so you can visually inspect the artwork. Also returns the saved file path and dimensions.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        maxWidth: {
+          type: "integer",
+          minimum: 1,
+          description: "Optional maximum width in pixels for the captured image (aspect ratio preserved).",
+        },
+        outPath: {
+          type: "string",
+          description: "Optional absolute path where the PNG snapshot should be written.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_manage_layer",
+    description:
+      "Manage layers in the active document. Actions: 'create' (add a new layer), 'delete', 'rename', 'set_visible', 'set_opacity', 'set_blending_mode', 'select', 'duplicate', 'move_up', 'move_down', 'list'.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          description:
+            "Operation to perform: create, delete, rename, set_visible, set_opacity, set_blending_mode, select, duplicate, move_up, move_down, list.",
+        },
+        name: { type: "string", description: "Target layer name (for existing layers)." },
+        layerType: {
+          type: "string",
+          description: "Layer type when creating: 'paintlayer' (default), 'grouplayer', 'vectorlayer', 'filllayer'.",
+        },
+        parentName: { type: "string", description: "Optional parent group layer name when creating." },
+        newName: { type: "string", description: "New name for rename action." },
+        visible: { type: "boolean", description: "Visibility flag for set_visible." },
+        opacity: { type: "number", minimum: 0, maximum: 255, description: "Opacity (0-255) for set_opacity." },
+        blendingMode: {
+          type: "string",
+          description: "Blending mode name for set_blending_mode (e.g. 'normal', 'multiply', 'screen', 'overlay').",
+        },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_import_image",
+    description:
+      "Import an image file from disk into the active document as a new layer, optionally positioned/scaled and with opacity/blending mode.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Absolute path to the image file to import." },
+        layerName: { type: "string", description: "Optional name for the new layer." },
+        x: { type: "integer", description: "Optional X offset in pixels." },
+        y: { type: "integer", description: "Optional Y offset in pixels." },
+        width: { type: "integer", minimum: 1, description: "Optional target width in pixels." },
+        height: { type: "integer", minimum: 1, description: "Optional target height in pixels." },
+        opacity: { type: "number", minimum: 0, maximum: 255, description: "Optional layer opacity (0-255)." },
+        blendingMode: { type: "string", description: "Optional blending mode name." },
+      },
+      required: ["path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_draw_svg",
+    description:
+      "Draw SVG markup onto a vector layer in the active document. Optionally clears the layer first. Useful for crisp shapes, text, and vector art.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        layerName: { type: "string", description: "Target layer name (created if missing)." },
+        svg: { type: "string", description: "SVG markup string to render onto the layer." },
+        clear: { type: "boolean", description: "If true, clear the layer before drawing." },
+      },
+      required: ["svg"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_draw_raster",
+    description:
+      "Draw raster primitives (lines, rectangles, ellipses, polygons, points, fills) onto a paint layer using a list of drawing commands.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        layerName: { type: "string", description: "Target paint layer name (created if missing)." },
+        clear: { type: "boolean", description: "If true, clear the layer before drawing." },
+        commands: {
+          type: "array",
+          description:
+            "List of drawing commands. Each command is an object with a 'type' (e.g. 'line', 'rect', 'ellipse', 'polygon', 'point', 'fill') plus geometry and style fields such as x, y, x1, y1, x2, y2, width, height, points, color, strokeWidth, fill.",
+          items: { type: "object", additionalProperties: true },
+        },
+      },
+      required: ["commands"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_apply_filter",
+    description:
+      "Apply a filter to a layer in the active document. Provide the filter name (e.g. 'blur', 'sharpen', 'desaturate', 'invert', 'levels', 'brightness_contrast') and a config object of filter parameters.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        layerName: { type: "string", description: "Target layer name (defaults to active layer)." },
+        filterName: { type: "string", description: "Filter identifier to apply." },
+        config: {
+          type: "object",
+          description: "Filter-specific configuration parameters.",
+          additionalProperties: true,
+        },
+      },
+      required: ["filterName"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_execute_python",
+    description:
+      "Execute arbitrary Python code inside Krita's Python environment. Powerful escape hatch for advanced scripting; the code runs with access to Krita's API (e.g. Krita.instance()).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        code: { type: "string", description: "Python source code to execute inside Krita." },
+      },
+      required: ["code"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_setup_animation",
+    description:
+      "Configure the active document's 2D animation timeline (FPS, start/end frame range) and enable animation on one or more paint layers (creating missing layers).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        fps: { type: "integer", minimum: 1, maximum: 120, description: "Frames per second (default 24)." },
+        startFrame: { type: "integer", minimum: 0, description: "Clip start frame (default 0)." },
+        endFrame: { type: "integer", minimum: 0, description: "Clip end frame (default 47)." },
+        animatedLayers: {
+          type: "array",
+          items: { type: "string" },
+          description: "Layer names to enable animation on (created as paint layers if missing).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_draw_frame",
+    description:
+      "Create/select a keyframe at a specific frame number on an animated paint layer and draw anti-aliased raster primitives (fill, linear_gradient, radial_gradient, rect, ellipse, polygon, polyline, text).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        layerName: { type: "string", description: "Target animated paint layer name (created and animated if missing)." },
+        frame: { type: "integer", minimum: 0, description: "Frame index to draw on." },
+        clear: { type: "boolean", description: "If true (default), clear frame before drawing." },
+        commands: {
+          type: "array",
+          description: "List of QPainter drawing commands for this frame.",
+          items: { type: "object", additionalProperties: true },
+        },
+      },
+      required: ["layerName", "frame", "commands"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_render_animation",
+    description:
+      "Render the animation timeline to a numbered PNG frame sequence in outDir, and optionally encode an H.264 MP4 video if exportMp4 path is provided and ffmpeg is installed.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        outDir: { type: "string", description: "Directory to save numbered PNG frames." },
+        prefix: { type: "string", description: "Filename prefix (default 'frame_')." },
+        startFrame: { type: "integer", minimum: 0, description: "Optional start frame override." },
+        endFrame: { type: "integer", minimum: 0, description: "Optional end frame override." },
+        exportMp4: { type: "string", description: "Optional output .mp4 file path (uses ffmpeg if available)." },
+      },
+      required: ["outDir"],
+      additionalProperties: false,
+    },
+  },
+];
+
+function pickDefined(obj, keys) {
+  const out = {};
+  if (!obj || typeof obj !== "object") return out;
+  for (const k of keys) {
+    if (obj[k] !== undefined) out[k] = obj[k];
+  }
+  return out;
+}
+
+async function callTool(name, args) {
+  const a = args && typeof args === "object" ? args : {};
+
+  switch (name) {
+    case "krita_health": {
+      const r = await bridgeRequest("GET", "/health");
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_get_scene": {
+      const r = await bridgeRequest("GET", "/scene");
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_create_document": {
+      const body = pickDefined(a, ["name", "width", "height", "resolution", "bgColor"]);
+      const r = await bridgeRequest("POST", "/document/create", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_open_document": {
+      const body = pickDefined(a, ["path"]);
+      const r = await bridgeRequest("POST", "/document/open", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_export_scene": {
+      const body = pickDefined(a, ["path", "format"]);
+      const r = await bridgeRequest("POST", "/document/export", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_capture_canvas": {
+      const body = pickDefined(a, ["maxWidth", "outPath"]);
+      const r = await bridgeRequest("POST", "/canvas/capture", body);
+      if (!r.ok) return errorResult(r.error);
+      const data = r.data && typeof r.data === "object" ? r.data : {};
+      const base64Png = data.base64Png || data.base64 || data.pngBase64;
+      const meta = {
+        path: data.path ?? data.outPath ?? a.outPath ?? null,
+        width: data.width ?? null,
+        height: data.height ?? null,
+      };
+      const content = [textContent(stringifyResult(meta))];
+      if (typeof base64Png === "string" && base64Png.length > 0) {
+        content.push({ type: "image", data: base64Png, mimeType: "image/png" });
+      } else {
+        content.push(textContent("Warning: bridge response did not include base64Png image data."));
+      }
+      return { content };
+    }
+
+    case "krita_manage_layer": {
+      const body = pickDefined(a, [
+        "action",
+        "name",
+        "layerType",
+        "parentName",
+        "newName",
+        "visible",
+        "opacity",
+        "blendingMode",
+      ]);
+      const r = await bridgeRequest("POST", "/layer/manage", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_import_image": {
+      const body = pickDefined(a, [
+        "path",
+        "layerName",
+        "x",
+        "y",
+        "width",
+        "height",
+        "opacity",
+        "blendingMode",
+      ]);
+      const r = await bridgeRequest("POST", "/layer/import_image", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_draw_svg": {
+      const body = pickDefined(a, ["layerName", "svg", "clear"]);
+      const r = await bridgeRequest("POST", "/draw/svg", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_draw_raster": {
+      const body = pickDefined(a, ["layerName", "clear", "commands"]);
+      const r = await bridgeRequest("POST", "/draw/raster", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_apply_filter": {
+      const body = pickDefined(a, ["layerName", "filterName", "config"]);
+      const r = await bridgeRequest("POST", "/filter/apply", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_execute_python": {
+      const body = pickDefined(a, ["code"]);
+      const r = await bridgeRequest("POST", "/python/execute", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_setup_animation": {
+      const body = pickDefined(a, ["fps", "startFrame", "endFrame", "animatedLayers"]);
+      const r = await bridgeRequest("POST", "/animation/setup", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_draw_frame": {
+      const body = pickDefined(a, ["layerName", "frame", "clear", "commands"]);
+      const r = await bridgeRequest("POST", "/animation/draw_frame", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_render_animation": {
+      const body = pickDefined(a, ["outDir", "prefix", "startFrame", "endFrame", "exportMp4"]);
+      const r = await bridgeRequest("POST", "/animation/render", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    default:
+      return errorResult(`Unknown tool: ${name}`);
+  }
+}
+
+function send(message) {
+  try {
+    process.stdout.write(JSON.stringify(message) + "\n");
+  } catch (err) {
+    log("Failed to write to stdout:", err?.message || String(err));
+  }
+}
+
+function sendResult(id, result) {
+  send({ jsonrpc: "2.0", id, result });
+}
+
+function sendError(id, code, message, data) {
+  const error = { code, message };
+  if (data !== undefined) error.data = data;
+  send({ jsonrpc: "2.0", id, error });
+}
+
+async function handleMessage(msg) {
+  if (!msg || typeof msg !== "object") return;
+  const { id, method, params } = msg;
+
+  // Notifications (no id) — never respond.
+  if (id === undefined || id === null) {
+    if (method === "notifications/initialized") {
+      log("Client initialized notification received.");
+    }
+    return;
+  }
+
+  if (typeof method !== "string") {
+    sendError(id, -32600, "Invalid Request: missing method");
+    return;
+  }
+
+  try {
+    switch (method) {
+      case "initialize": {
+        sendResult(id, {
+          protocolVersion: PROTOCOL_VERSION,
+          capabilities: { tools: {} },
+          serverInfo: SERVER_INFO,
+        });
+        return;
+      }
+
+      case "ping": {
+        sendResult(id, {});
+        return;
+      }
+
+      case "tools/list": {
+        sendResult(id, { tools: TOOLS });
+        return;
+      }
+
+      case "tools/call": {
+        const toolName = params?.name;
+        const toolArgs = params?.arguments ?? {};
+        if (typeof toolName !== "string" || toolName.length === 0) {
+          sendResult(id, errorResult("Invalid tools/call: missing tool name."));
+          return;
+        }
+        let result;
+        try {
+          result = await callTool(toolName, toolArgs);
+        } catch (err) {
+          result = errorResult(`Tool '${toolName}' failed: ${err?.message || String(err)}`);
+        }
+        sendResult(id, result);
+        return;
+      }
+
+      default: {
+        sendError(id, -32601, `Method not found: ${method}`);
+        return;
+      }
+    }
+  } catch (err) {
+    log("Unhandled error handling message:", err?.stack || String(err));
+    sendError(id, -32603, `Internal error: ${err?.message || String(err)}`);
+  }
+}
+
+let buffer = "";
+let queue = Promise.resolve();
+
+function enqueueLine(line) {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let msg;
+  try {
+    msg = JSON.parse(trimmed);
+  } catch (err) {
+    log("Failed to parse JSON-RPC line:", err?.message || String(err));
+    sendError(null, -32700, "Parse error");
+    return;
+  }
+  queue = queue.then(() => handleMessage(msg)).catch((err) => {
+    log("Queue error:", err?.stack || String(err));
+  });
+}
+
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  let idx;
+  while ((idx = buffer.indexOf("\n")) !== -1) {
+    const line = buffer.slice(0, idx);
+    buffer = buffer.slice(idx + 1);
+    enqueueLine(line);
+  }
+});
+
+process.stdin.on("end", () => {
+  if (buffer.trim().length > 0) {
+    enqueueLine(buffer);
+    buffer = "";
+  }
+  queue.finally(() => {
+    process.exit(0);
+  });
+});
+
+process.stdin.on("error", (err) => {
+  log("stdin error:", err?.message || String(err));
+});
+
+process.stdout.on("error", (err) => {
+  log("stdout error:", err?.message || String(err));
+});
+
+process.on("uncaughtException", (err) => {
+  log("uncaughtException:", err?.stack || String(err));
+});
+
+process.on("unhandledRejection", (err) => {
+  log("unhandledRejection:", err?.stack || String(err));
+});
+
+log(`krita-mcp server started. Bridge URL: ${BRIDGE_URL}`);

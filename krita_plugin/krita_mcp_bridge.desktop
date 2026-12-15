@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Service
+ServiceTypes=Krita/PythonPlugin
+X-KDE-Library=krita_mcp_bridge
+X-Python-2-Compatible=false
+X-Krita-Manual=Manual.html
+Name=Krita MCP Bridge
+Comment=Local HTTP bridge enabling AI MCP servers to draw scenes, manage layers, and inspect the canvas in Krita
