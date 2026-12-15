@@ -1363,7 +1363,16 @@ def _animation_timeline(action, frame, layerName, enabled):
         if not layer.animated():
             layer.enableAnimation()
         flag = True if enabled is None else bool(enabled)
-        layer.setOnionSkinEnabled(flag)
+        if hasattr(layer, "setOnionSkinEnabled"):
+            layer.setOnionSkinEnabled(flag)
+        else:
+            act = app.action("toggle_onion_skin")
+            if act is not None:
+                if act.isCheckable():
+                    if bool(act.isChecked()) != flag:
+                        act.trigger()
+                else:
+                    act.trigger()
         doc.refreshProjection()
         doc.waitForDone()
         return {"ok": True, "action": action, "layer": layer.name(), "onionSkinEnabled": flag}
