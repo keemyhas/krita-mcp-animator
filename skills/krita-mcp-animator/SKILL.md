@@ -3,13 +3,13 @@ name: krita-mcp-animator
 description: >-
   Create layered 2D illustrations, game sprites, stylized scenes, frame-by-frame
   animations, GIFs, MP4 videos, and sprite sheets in Krita using the
-  krita-mcp-animator MCP server (23 tools + 4 MCP references). Use when asked to
+  krita-mcp-animator MCP server (25 tools + 4 MCP references). Use when asked to
   draw, paint, composite, style-match, or animate 2D scenes directly in Krita.
 ---
 
 # Krita MCP Animator — Agent Playbook
 
-Use this playbook whenever driving Krita via the `krita-mcp-animator` MCP server (`23` tools + `4` `krita://reference/*` MCP Resources).
+Use this playbook whenever driving Krita via the `krita-mcp-animator` MCP server (`25` tools + `4` `krita://reference/*` MCP Resources).
 
 ## 1. Canvas & Performance Defaults
 - **Animation / Motion Graphics**: `1280x720` or `1920x1080` at **100–150 PPI** (avoid 300 PPI for animation — slows playback without adding screen sharpness).
@@ -38,7 +38,11 @@ Use this playbook whenever driving Krita via the `krita-mcp-animator` MCP server
 - **Smooth glows**: Omit `rect` on `radial_gradient` (or size `rect` larger than `2 * radius`) to prevent hard rectangular clip lines.
 - **Batch & Auto-Tweening**: Use **`krita_tween_frames`** for smooth eased motion (`linear`, `ease_in`, `ease_out`, `ease_in_out`, `overshoot`, `bounce`, `step: 2` on twos) and **`krita_draw_frames_batch`** for custom per-frame poses.
 - **Symmetry & Seamless Textures**: Use **`krita_draw_symmetric`** (`mirror_x/y/xy`, `radial`, `snowflake`) and **`krita_tile_pattern`** (`previewRepeat: 3`) for architectural assets, emblems, and zero-seam game tiles.
-- **Compositing**: Import Blender renders, photos, or painted plates via `krita_import_image`, then animate, mask, or grade over them.
+- **High-Realism / Reference-Locked Anime Hybrid Workflow** (recommended whenever matching a detailed character sheet or painterly environment!):
+  1. Generate or provide a high-res painted **environment plate** (plus separate foreground/mirror mask) and style-locked **character key-pose plates** on a clean light/chroma backdrop.
+  2. Run **`krita_extract_sprite`** on each pose (uses border flood-fill keying + edge feathering + auto-trim — keeps white eyes, teeth, and shirts 100% opaque while removing exterior backdrop cleanly).
+  3. Animate using the cached **`{ type: "image", path, x, y, w, h, flipX, tint }`** command inside `krita_draw_frames_batch` / `krita_tween_frames` (full camera pan/zoom, squash-and-stretch, pose swaps, crossfades, Inherit Alpha mirror clipping, and hand-drawn Krita FX smears/sparkles on top).
+  4. Unify character + background with **`krita_composite_grade`** (atmospheric light wash, Depth-of-Field Gaussian blur on background, subtle film grain, and vignette).
 
 ## 5. Pose-to-Pose 2D Animation Discipline
 - Plan **Key Poses (extremes)** that tell the story alone → **Breakdowns** (spacing & easing) → **In-betweens**. Pass order: **Rough → Ink → Color**.

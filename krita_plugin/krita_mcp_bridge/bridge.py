@@ -7,12 +7,14 @@ queue + QTimer pump. The HTTP server runs in a daemon thread.
 """
 
 import base64
+import collections
 import contextlib
 import io
 import json
 import math
 import os
 import queue
+import random
 import subprocess
 import tempfile
 import threading
@@ -95,6 +97,346 @@ def parse_qcolor(hex_str):
     if c.isValid():
         return c
     return QColor(0, 0, 0, 255)
+
+
+_IMAGE_CACHE = collections.OrderedDict()
+_IMAGE_CACHE_MAX = 48
+
+
+def _key_out_background_qimage(qimg, color="auto", tolerance=36, feather=18, auto_trim=False, mode="flood", seed_points=None):
+    """Background removal supporting 'flood' (border flood-fill preserving internal whites)
+    and 'chroma' (global chroma-key with spill suppression for green/magenta/blue screens).
+    """
+    img = qimg.convertToFormat(QImage.Format_ARGB32).copy()
+    w = img.width()
+    h = img.height()
+    if w <= 0 or h <= 0:
+        return img
+
+    ptr = img.bits()
+    ptr.setsize(img.byteCount())
+    buf = bytearray(ptr)
+
+    # Sample reference background color (auto = average of 4 corners)
+    if not color or str(color).lower() == "auto":
+        corners = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
+        sr = sg = sb = 0
+        for cx, cy in corners:
+            idx = (cy * w + cx) * 4
+            sb += buf[idx]
+            sg += buf[idx + 1]
+            sr += buf[idx + 2]
+        ref_b, ref_g, ref_r = sb // 4, sg // 4, sr // 4
+    else:
+        qc = parse_qcolor(color)
+        ref_r, ref_g, ref_b = qc.red(), qc.green(), qc.blue()
+
+    tol = max(1, int(tolerance or 36))
+    fth = max(0, int(feather or 18))
+    soft_lim = tol + fth
+
+    def dist_at(p):
+        idx = p * 4
+        db = buf[idx] - ref_b
+        dg = buf[idx + 1] - ref_g
+        dr = buf[idx + 2] - ref_r
+        return int(math.sqrt(dr * dr + dg * dg + db * db))
+
+    if str(mode or "flood").lower() == "chroma":
+        # Global chroma-key (ideal for solid #00FF00 / #FF00FF studio sprites — clears gaps between limbs too!)
+        is_green_screen = ref_g > ref_r + 40 and ref_g > ref_b + 40
+        for p in range(w * h):
+            idx = p * 4
+            d = dist_at(p)
+            if d <= tol:
+                buf[idx + 3] = 0
+            elif d <= soft_lim:
+                ratio = (d - tol) / float(max(1, fth))
+                buf[idx + 3] = int(buf[idx + 3] * ratio)
+                if is_green_screen:
+                    # Mild green spill suppression on semi-transparent boundary pixels
+                    rb_avg = (buf[idx] + buf[idx + 2]) // 2
+                    if buf[idx + 1] > rb_avg:
+                        buf[idx + 1] = int(rb_avg + (buf[idx + 1] - rb_avg) * ratio)
+    else:
+        visited = bytearray(w * h)
+        dq = collections.deque()
+
+        # Seed from all 4 borders plus optional interior seed_points
+        for x in range(w):
+            for y in (0, h - 1):
+                p = y * w + x
+                if not visited[p]:
+                    d = dist_at(p)
+                    if d <= soft_lim:
+                        visited[p] = 1
+                        dq.append((p, d))
+        for y in range(1, h - 1):
+            for x in (0, w - 1):
+                p = y * w + x
+                if not visited[p]:
+                    d = dist_at(p)
+                    if d <= soft_lim:
+                        visited[p] = 1
+                        dq.append((p, d))
+        for sp in (seed_points or []):
+            sx, sy = int(sp[0]), int(sp[1])
+            if 0 <= sx < w and 0 <= sy < h:
+                p = sy * w + sx
+                if not visited[p]:
+                    d = dist_at(p)
+                    if d <= soft_lim:
+                        visited[p] = 1
+                        dq.append((p, d))
+
+        while dq:
+            p, d = dq.popleft()
+            idx = p * 4
+            if d <= tol:
+                buf[idx + 3] = 0
+                x = p % w
+                y = p // w
+                if x > 0:
+                    np = p - 1
+                    if not visited[np]:
+                        nd = dist_at(np)
+                        if nd <= soft_lim:
+                            visited[np] = 1
+                            dq.append((np, nd))
+                if x + 1 < w:
+                    np = p + 1
+                    if not visited[np]:
+                        nd = dist_at(np)
+                        if nd <= soft_lim:
+                            visited[np] = 1
+                            dq.append((np, nd))
+                if y > 0:
+                    np = p - w
+                    if not visited[np]:
+                        nd = dist_at(np)
+                        if nd <= soft_lim:
+                            visited[np] = 1
+                            dq.append((np, nd))
+                if y + 1 < h:
+                    np = p + w
+                    if not visited[np]:
+                        nd = dist_at(np)
+                        if nd <= soft_lim:
+                            visited[np] = 1
+                            dq.append((np, nd))
+            else:
+                ratio = (d - tol) / float(max(1, fth))
+                buf[idx + 3] = int(buf[idx + 3] * ratio)
+
+    out = QImage(bytes(buf), w, h, w * 4, QImage.Format_ARGB32).copy()
+    if auto_trim:
+        min_x, min_y, max_x, max_y = w, h, -1, -1
+        for y in range(h):
+            row = y * w * 4
+            for x in range(w):
+                if buf[row + x * 4 + 3] > 10:
+                    if x < min_x:
+                        min_x = x
+                    if x > max_x:
+                        max_x = x
+                    if y < min_y:
+                        min_y = y
+                    if y > max_y:
+                        max_y = y
+        if max_x >= min_x and max_y >= min_y:
+            out = out.copy(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
+    return out
+
+
+def _load_cached_image(file_path, crop=None, key_bg=None):
+    if not file_path or not os.path.exists(file_path):
+        raise RuntimeError("Image file not found: %s" % file_path)
+    mtime = os.path.getmtime(file_path)
+    crop_key = tuple(int(v) for v in crop) if crop else None
+    kb_key = None
+    if key_bg:
+        if isinstance(key_bg, dict):
+            sp = tuple(tuple(int(c) for c in pt) for pt in (key_bg.get("seedPoints") or []))
+            kb_key = (
+                str(key_bg.get("color", "auto")),
+                int(key_bg.get("tolerance", 36)),
+                int(key_bg.get("feather", 18)),
+                bool(key_bg.get("autoTrim", False)),
+                str(key_bg.get("mode", "flood")),
+                sp,
+            )
+        else:
+            kb_key = ("auto", 36, 18, False, "flood", ())
+    cache_key = (os.path.abspath(file_path), mtime, crop_key, kb_key)
+    cached = _IMAGE_CACHE.get(cache_key)
+    if cached is not None:
+        _IMAGE_CACHE.move_to_end(cache_key)
+        return cached
+
+    img = QImage(file_path)
+    if img.isNull():
+        raise RuntimeError("Failed to decode image: %s" % file_path)
+    if crop_key and len(crop_key) == 4:
+        img = img.copy(crop_key[0], crop_key[1], crop_key[2], crop_key[3])
+    if kb_key is not None:
+        img = _key_out_background_qimage(img, kb_key[0], kb_key[1], kb_key[2], kb_key[3], kb_key[4], kb_key[5])
+    else:
+        img = img.convertToFormat(QImage.Format_ARGB32)
+
+    _IMAGE_CACHE[cache_key] = img
+    while len(_IMAGE_CACHE) > _IMAGE_CACHE_MAX:
+        _IMAGE_CACHE.popitem(last=False)
+    return img
+
+
+def _extract_sprite(sourcePath, outPath, crop, keyColor, tolerance, feather, autoTrim, previewMaxWidth, mode="flood", seedPoints=None):
+    img = _load_cached_image(
+        sourcePath,
+        crop=crop,
+        key_bg={
+            "color": keyColor or "auto",
+            "tolerance": tolerance,
+            "feather": feather,
+            "autoTrim": autoTrim,
+            "mode": mode or "flood",
+            "seedPoints": seedPoints or [],
+        },
+    )
+    os.makedirs(os.path.dirname(os.path.abspath(outPath)), exist_ok=True)
+    if not img.save(outPath, "PNG"):
+        raise RuntimeError("Failed to save extracted sprite to %s" % outPath)
+
+    prev = img
+    mw = int(previewMaxWidth or 512)
+    if prev.width() > mw:
+        prev = prev.scaledToWidth(mw, Qt.SmoothTransformation)
+    # Composite preview on subtle checkerboard so transparency is visually obvious
+    cb = QImage(prev.width(), prev.height(), QImage.Format_ARGB32)
+    p = QPainter(cb)
+    tile = 16
+    for y in range(0, prev.height(), tile):
+        for x in range(0, prev.width(), tile):
+            c = QColor(225, 229, 235) if ((x // tile + y // tile) % 2 == 0) else QColor(198, 204, 212)
+            p.fillRect(x, y, tile, tile, c)
+    p.drawImage(0, 0, prev)
+    p.end()
+    ba = QByteArray()
+    qbuf = QtCore.QBuffer(ba)
+    qbuf.open(QtCore.QIODevice.WriteOnly)
+    cb.save(qbuf, "PNG")
+    qbuf.close()
+    b64 = base64.b64encode(bytes(ba)).decode("ascii")
+    return {
+        "ok": True,
+        "sourcePath": sourcePath,
+        "outPath": outPath,
+        "width": img.width(),
+        "height": img.height(),
+        "base64Png": b64,
+    }
+
+
+def _composite_grade(layerName, vignetteStrength, vignetteColor, lightColor, lightX, lightY, lightRadius, grainStrength, blurLayerName, blurRadius):
+    app = _get_app()
+    doc = _get_active_doc()
+    if doc is None:
+        raise RuntimeError("No active document")
+
+    if blurLayerName and blurRadius and float(blurRadius) > 0:
+        bl = _find_layer(doc, blurLayerName)
+        if bl is not None:
+            flt = app.filter("gaussian blur")
+            if flt is not None:
+                cfg = flt.configuration()
+                cfg.setProperty("horizRadius", float(blurRadius))
+                cfg.setProperty("vertRadius", float(blurRadius))
+                cfg.setProperty("lockAspect", True)
+                flt.setConfiguration(cfg)
+                flt.apply(bl, 0, 0, doc.width(), doc.height())
+
+    lname = layerName or "Composite_Grade_FX"
+    layer = _find_layer(doc, lname)
+    if layer is None or layer.type() != "paintlayer":
+        layer = doc.createNode(lname, "paintlayer")
+        doc.rootNode().addChildNode(layer, None)
+
+    w, h = doc.width(), doc.height()
+    img = QImage(w, h, QImage.Format_ARGB32)
+    img.fill(Qt.transparent)
+    painter = QPainter(img)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+
+    # Atmospheric key light wash
+    if lightColor:
+        lx = w * 0.5 if lightX is None else float(lightX)
+        ly = h * 0.15 if lightY is None else float(lightY)
+        lr = max(w, h) * 0.7 if lightRadius is None else float(lightRadius)
+        lc = parse_qcolor(lightColor)
+        lc0 = QColor(lc.red(), lc.green(), lc.blue(), lc.alpha())
+        lc1 = QColor(lc.red(), lc.green(), lc.blue(), 0)
+        grad = QRadialGradient(lx, ly, lr)
+        grad.setColorAt(0.0, lc0)
+        grad.setColorAt(1.0, lc1)
+        painter.fillRect(0, 0, w, h, QBrush(grad))
+
+    # Cinematic edge vignette
+    vs = float(vignetteStrength or 0.0)
+    if vs > 0.0:
+        vc = parse_qcolor(vignetteColor or "#0B1020")
+        rad = math.hypot(w * 0.5, h * 0.5)
+        grad = QRadialGradient(w * 0.5, h * 0.5, rad)
+        grad.setColorAt(0.0, QColor(vc.red(), vc.green(), vc.blue(), 0))
+        grad.setColorAt(0.58, QColor(vc.red(), vc.green(), vc.blue(), 0))
+        grad.setColorAt(1.0, QColor(vc.red(), vc.green(), vc.blue(), int(min(1.0, vs) * 235)))
+        painter.fillRect(0, 0, w, h, QBrush(grad))
+
+    painter.end()
+
+    # Optional subtle anime film grain overlay
+    gs = float(grainStrength or 0.0)
+    ptr = img.bits()
+    ptr.setsize(img.byteCount())
+    if gs > 0.0:
+        buf = bytearray(ptr)
+        rng = random.Random(42)
+        amp = int(min(0.2, gs) * 255)
+        # Fast 2x2 subtle grain blocks for crisp organic texture with low CPU overhead
+        for y in range(0, h, 2):
+            for x in range(0, w, 2):
+                g = rng.randint(-amp, amp)
+                if g == 0:
+                    continue
+                val = 255 if g > 0 else 0
+                a = abs(g)
+                for dy in (0, 1):
+                    yy = y + dy
+                    if yy >= h:
+                        continue
+                    row = yy * w * 4
+                    for dx in (0, 1):
+                        xx = x + dx
+                        if xx >= w:
+                            continue
+                        idx = row + xx * 4
+                        if buf[idx + 3] == 0:
+                            buf[idx] = val
+                            buf[idx + 1] = val
+                            buf[idx + 2] = val
+                            buf[idx + 3] = a
+        data = bytes(buf)
+    else:
+        data = bytes(ptr)
+
+    layer.setPixelData(data, 0, 0, w, h)
+    doc.refreshProjection()
+    doc.waitForDone()
+    return {
+        "ok": True,
+        "layer": layer.name(),
+        "vignetteStrength": vs,
+        "grainStrength": gs,
+        "blurredLayer": blurLayerName if (blurLayerName and blurRadius) else None,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1047,6 +1389,42 @@ def _apply_paint_commands(painter, commands):
                 painter.scale(sx, sy)
         elif ctype == "opacity":
             painter.setOpacity(max(0.0, min(1.0, float(cmd.get("value", 1.0)))))
+        elif ctype == "image":
+            img_path = cmd.get("path")
+            crop = cmd.get("crop")
+            key_bg = cmd.get("keyBg")
+            src_img = _load_cached_image(img_path, crop=crop, key_bg=key_bg)
+            x = float(cmd.get("x", 0))
+            y = float(cmd.get("y", 0))
+            w_opt = cmd.get("w")
+            h_opt = cmd.get("h")
+            if w_opt is not None and h_opt is not None:
+                dw, dh = float(w_opt), float(h_opt)
+            elif w_opt is not None:
+                dw = float(w_opt)
+                dh = dw * (src_img.height() / float(max(1, src_img.width())))
+            elif h_opt is not None:
+                dh = float(h_opt)
+                dw = dh * (src_img.width() / float(max(1, src_img.height())))
+            else:
+                dw, dh = float(src_img.width()), float(src_img.height())
+
+            draw_img = src_img
+            flip_x = bool(cmd.get("flipX", False))
+            flip_y = bool(cmd.get("flipY", False))
+            if flip_x or flip_y:
+                draw_img = draw_img.mirrored(flip_x, flip_y)
+
+            tint = cmd.get("tint")
+            if tint:
+                tinted = draw_img.copy()
+                tp = QPainter(tinted)
+                tp.setCompositionMode(QPainter.CompositionMode_SourceAtop)
+                tp.fillRect(0, 0, tinted.width(), tinted.height(), parse_qcolor(tint))
+                tp.end()
+                draw_img = tinted
+
+            painter.drawImage(QRectF(x, y, dw, dh), draw_img)
         elif ctype == "text":
             x = float(cmd.get("x", 0))
             y = float(cmd.get("y", 0))
@@ -1777,6 +2155,40 @@ def _handle_check_silhouette(payload):
     )
 
 
+def _handle_extract_sprite(payload):
+    src = payload.get("sourcePath")
+    out = payload.get("outPath")
+    if not src or not out:
+        raise RuntimeError("Missing 'sourcePath' or 'outPath'")
+    return _extract_sprite(
+        src,
+        out,
+        payload.get("crop"),
+        payload.get("keyColor", "auto"),
+        payload.get("tolerance", 36),
+        payload.get("feather", 18),
+        bool(payload.get("autoTrim", True)),
+        payload.get("previewMaxWidth", 512),
+        payload.get("mode", "flood"),
+        payload.get("seedPoints"),
+    )
+
+
+def _handle_composite_grade(payload):
+    return _composite_grade(
+        payload.get("layerName", "Composite_Grade_FX"),
+        payload.get("vignetteStrength", 0.35),
+        payload.get("vignetteColor", "#0B1020"),
+        payload.get("lightColor"),
+        payload.get("lightX"),
+        payload.get("lightY"),
+        payload.get("lightRadius"),
+        payload.get("grainStrength", 0.04),
+        payload.get("blurLayerName"),
+        payload.get("blurRadius", 0),
+    )
+
+
 def _handle_draw_symmetric(payload):
     return _draw_symmetric(
         payload.get("layerName", "Symmetry"),
@@ -1922,6 +2334,10 @@ class Handler(BaseHTTPRequestHandler):
             self._dispatch(_handle_canvas_capture, payload)
         elif path == "/canvas/check_silhouette":
             self._dispatch(_handle_check_silhouette, payload)
+        elif path == "/canvas/composite_grade":
+            self._dispatch(_handle_composite_grade, payload)
+        elif path == "/sprite/extract":
+            self._dispatch(_handle_extract_sprite, payload)
         elif path == "/layer/manage":
             self._dispatch(_handle_layer_manage, payload)
         elif path == "/mask/add":

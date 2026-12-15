@@ -76,7 +76,7 @@ assert.equal(responses[0].result.serverInfo.name, "krita-mcp-animator");
 assert.deepEqual(responses[1].result, {});
 
 const tools = responses[2].result.tools;
-assert.equal(tools.length, 23, `Expected 23 MCP tools, got ${tools.length}`);
+assert.equal(tools.length, 25, `Expected 25 MCP tools, got ${tools.length}`);
 
 const expectedTools = [
   "krita_health",
@@ -91,6 +91,8 @@ const expectedTools = [
   "krita_import_image",
   "krita_draw_svg",
   "krita_draw_raster",
+  "krita_extract_sprite",
+  "krita_composite_grade",
   "krita_draw_symmetric",
   "krita_tile_pattern",
   "krita_apply_filter",

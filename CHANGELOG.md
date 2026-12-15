@@ -2,6 +2,16 @@
 
 All notable changes to `krita-mcp-animator` are documented here.
 
+## [1.3.0] - 2026-12-15
+
+### Added
+- **Studio Bitmap Sprite Compositing & Animation (`image` command in `QPainter`)**:
+  - Draw, animate, squash-and-stretch, flip (`flipX`/`flipY`), tint (`SourceAtop`), and crop (`crop`) high-res painted environment plates and AI/hand-drawn character sprites directly inside `krita_draw_raster`, `krita_draw_frame`, `krita_draw_frames_batch`, and `krita_tween_frames` with LRU in-memory image caching.
+  - Built-in **border flood-fill background keying** (`keyBg`) removes exterior backdrops cleanly while preserving white eyes, teeth, and clothing inside characters.
+- **2 New MCP Tools (23 → 25 total)**:
+  - `krita_extract_sprite` — crop a pose from a character reference sheet, remove the backdrop via flood-fill + anti-aliased edge feathering, auto-trim transparent padding, save a reusable transparent RGBA PNG, and return an inline checkerboard QA preview.
+  - `krita_composite_grade` — apply cinematic studio finish (atmospheric radial light wash, vignette, subtle anime film grain, and background Depth-of-Field Gaussian blur).
+
 ## [1.2.0] - 2026-12-15
 
 ### Added

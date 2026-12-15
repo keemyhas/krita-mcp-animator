@@ -8,7 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REFS_DIR = path.join(__dirname, "skills", "krita-mcp-animator", "references");
 const BRIDGE_URL = (process.env.KRITA_BRIDGE_URL || "http://127.0.0.1:5678").replace(/\/+$/, "");
 const PROTOCOL_VERSION = "2024-11-05";
-const SERVER_INFO = { name: "krita-mcp-animator", version: "1.2.0" };
+const SERVER_INFO = { name: "krita-mcp-animator", version: "1.3.0" };
 const FETCH_TIMEOUT_MS = 125_000;
 
 const RESOURCES = [
@@ -342,7 +342,7 @@ const TOOLS = [
   {
     name: "krita_draw_raster",
     description:
-      "Draw anti-aliased raster primitives onto a paint layer via QPainter commands: fill, linear_gradient, radial_gradient, rect, ellipse, polygon, polyline, path (Bezier M/L/Q/C/Z), text, and transform stack (save, restore, translate, rotate, scale, opacity).",
+      "Draw anti-aliased raster primitives AND cached bitmap sprites onto a paint layer via QPainter commands: fill, linear_gradient, radial_gradient, rect, ellipse, polygon, polyline, path (Bezier M/L/Q/C/Z), image (PNG/JPG with crop, flipX/Y, border flood-fill keyBg, tint), text, and transform stack (save, restore, translate, rotate, scale, opacity).",
     inputSchema: {
       type: "object",
       properties: {
@@ -351,11 +351,60 @@ const TOOLS = [
         commands: {
           type: "array",
           description:
-            "Ordered QPainter commands (fill, linear_gradient, radial_gradient, rect, ellipse, polygon, polyline, path, text, save, restore, translate, rotate, scale, opacity).",
+            "Ordered QPainter commands (fill, linear_gradient, radial_gradient, rect, ellipse, polygon, polyline, path, image, text, save, restore, translate, rotate, scale, opacity).",
           items: { type: "object", additionalProperties: true },
         },
       },
       required: ["commands"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_extract_sprite",
+    description:
+      "Crop a pose/expression from a reference sheet or generated character plate, cleanly remove the exterior backdrop via border flood-fill keying + edge feathering (preserving white eyes/teeth/clothes!), auto-trim transparent margins, save a reusable transparent RGBA PNG, and return a checkerboard preview inline.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sourcePath: { type: "string", description: "Absolute path to source image or character reference sheet." },
+        outPath: { type: "string", description: "Absolute output path for the extracted transparent PNG sprite." },
+        crop: {
+          type: "array",
+          items: { type: "integer" },
+          minItems: 4,
+          maxItems: 4,
+          description: "Optional [x, y, width, height] crop rectangle in source pixels.",
+        },
+        keyColor: { type: "string", description: "Backdrop color hex or 'auto' (default: samples image corners)." },
+        mode: { type: "string", enum: ["flood", "chroma"], description: "'flood' (default, border flood-fill preserving internal whites) or 'chroma' (global chroma-key with green-spill suppression, clears enclosed gaps between limbs)." },
+        seedPoints: { type: "array", description: "Optional [[x,y], ...] interior seed points for 'flood' mode (e.g. enclosed pocket between legs).", items: { type: "array", items: { type: "integer" } } },
+        tolerance: { type: "integer", minimum: 1, maximum: 200, description: "Backdrop color match tolerance (default 36)." },
+        feather: { type: "integer", minimum: 0, maximum: 100, description: "Anti-aliased edge feather transition width (default 18)." },
+        autoTrim: { type: "boolean", description: "Auto-trim surrounding transparent padding (default true)." },
+        previewMaxWidth: { type: "integer", minimum: 64, description: "Max inline checkerboard preview width (default 512)." },
+      },
+      required: ["sourcePath", "outPath"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_composite_grade",
+    description:
+      "Apply studio anime/film compositing polish: atmospheric radial light wash, cinematic edge vignette, subtle film grain overlay on a dedicated FX layer, and optional background Depth-of-Field Gaussian blur.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        layerName: { type: "string", description: "Target FX layer name (default 'Composite_Grade_FX')." },
+        vignetteStrength: { type: "number", minimum: 0, maximum: 1, description: "Vignette intensity 0..1 (default 0.35)." },
+        vignetteColor: { type: "string", description: "Vignette hex color (default '#0B1020')." },
+        lightColor: { type: "string", description: "Optional atmospheric radial light wash hex color with alpha (e.g. '#FFF3D155')." },
+        lightX: { type: "number", description: "Light center X in pixels." },
+        lightY: { type: "number", description: "Light center Y in pixels." },
+        lightRadius: { type: "number", description: "Light radius in pixels." },
+        grainStrength: { type: "number", minimum: 0, maximum: 0.2, description: "Subtle film grain strength 0..0.2 (default 0.04)." },
+        blurLayerName: { type: "string", description: "Optional background layer name to apply Depth-of-Field Gaussian blur to." },
+        blurRadius: { type: "number", minimum: 0, maximum: 60, description: "Gaussian blur radius for blurLayerName." },
+      },
       additionalProperties: false,
     },
   },
@@ -760,6 +809,55 @@ async function callTool(name, args) {
     case "krita_draw_raster": {
       const body = pickDefined(a, ["layerName", "clear", "commands"]);
       const r = await bridgeRequest("POST", "/draw/raster", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_extract_sprite": {
+      const body = pickDefined(a, [
+        "sourcePath",
+        "outPath",
+        "crop",
+        "keyColor",
+        "mode",
+        "seedPoints",
+        "tolerance",
+        "feather",
+        "autoTrim",
+        "previewMaxWidth",
+      ]);
+      const r = await bridgeRequest("POST", "/sprite/extract", body);
+      if (!r.ok) return errorResult(r.error);
+      const d = r.data?.data ?? r.data ?? {};
+      const content = [
+        textContent(
+          stringifyResult({
+            outPath: d.outPath,
+            width: d.width,
+            height: d.height,
+          })
+        ),
+      ];
+      if (d.base64Png) {
+        content.push({ type: "image", data: d.base64Png, mimeType: "image/png" });
+      }
+      return { content };
+    }
+
+    case "krita_composite_grade": {
+      const body = pickDefined(a, [
+        "layerName",
+        "vignetteStrength",
+        "vignetteColor",
+        "lightColor",
+        "lightX",
+        "lightY",
+        "lightRadius",
+        "grainStrength",
+        "blurLayerName",
+        "blurRadius",
+      ]);
+      const r = await bridgeRequest("POST", "/canvas/composite_grade", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(r.data));
     }

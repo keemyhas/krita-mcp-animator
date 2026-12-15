@@ -26,7 +26,7 @@ A **zero-dependency Node.js MCP (Model Context Protocol) server**, **Qt main-thr
 
 ---
 
-## Available MCP Tools (23) & Reference Resources (4)
+## Available MCP Tools (25) & Reference Resources (4)
 
 | Category | Tool | Purpose |
 | --- | --- | --- |
@@ -40,9 +40,11 @@ A **zero-dependency Node.js MCP (Model Context Protocol) server**, **Qt main-thr
 | **Layers, Masks & FX** | `krita_manage_layer` | Create, update, delete, duplicate, merge down, `create_clipping_group` (Inherit Alpha), set `alphaLock` & `colorLabel` |
 | | `krita_add_mask` | Attach non-destructive `transparencymask` (paintable via `QPainter`) or `filtermask` to any layer/group |
 | | `krita_import_image` | Import external PNG/JPG assets (e.g. Blender renders, textures) as positioned layers |
+| | `krita_extract_sprite` | Crop pose from a reference sheet, flood-fill key out backdrop (keeping white eyes/teeth!), auto-trim to transparent RGBA PNG |
+| | `krita_composite_grade` | Studio lighting wash, cinematic vignette, subtle film grain, and background Depth-of-Field Gaussian blur |
 | | `krita_apply_filter` | Apply Krita filters (`gaussian blur`, `hsvadjustment`, `levels`, `sharpen`, etc.) |
 | **Drawing** | `krita_draw_svg` | Inject crisp, editable SVG markup onto vector layers |
-| | `krita_draw_raster` | Draw anti-aliased fills, gradients, shapes, Bezier `path`, text, and transforms |
+| | `krita_draw_raster` | Draw anti-aliased fills, gradients, shapes, Bezier `path`, **cached bitmap `image` sprites**, text, and transforms |
 | | `krita_draw_symmetric` | Mirror (`mirror_x`, `mirror_y`, `mirror_xy`), `radial`, or `snowflake` symmetric drawing |
 | | `krita_tile_pattern` | Seamless wrap-around tiling across all 9 edge offsets + optional inline NxN tile QA preview |
 | | `krita_execute_python` | Run custom Krita Python scripts (`Krita`, `app`, `doc`, `QtCore`, `QtGui`, `QtWidgets`) |
