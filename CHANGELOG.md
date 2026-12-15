@@ -2,6 +2,22 @@
 
 All notable changes to `krita-mcp-animator` are documented here.
 
+## [1.2.0] - 2026-12-15
+
+### Added
+- **4 Native MCP Reference Resources (`resources/list`, `resources/read`)** + progressive-disclosure skill references distilled from GDQuest's 57-video *"Learn Krita from Zero"* curriculum:
+  - `krita://reference/game-asset-pipeline`
+  - `krita://reference/layers-masks-filters`
+  - `krita://reference/composition-symmetry-tiling`
+  - `krita://reference/animation-and-vectors`
+- **5 New MCP Tools (18 → 23 total)**:
+  - `krita_add_mask` — attach non-destructive `transparencymask` (with grayscale `QPainter` gradients/shapes) or `filtermask` to any layer or group.
+  - `krita_check_silhouette` — visual QA preview returning horizontally mirrored and/or pure black silhouette PNGs inline.
+  - `krita_draw_symmetric` — `mirror_x`, `mirror_y`, `mirror_xy`, `radial`, and `snowflake` symmetric drawing engine.
+  - `krita_tile_pattern` — zero-seam wrap-around tiling across all 9 edge offsets + inline NxN repeat preview.
+  - `krita_tween_frames` — automated 2D keyframe tweening with easing curves (`linear`, `ease_in`, `ease_out`, `ease_in_out`, `overshoot`, `bounce`) and optional animating on twos (`step: 2`).
+- **Enhanced `krita_manage_layer`**: added `inheritAlpha`, `alphaLock`, `colorLabel` (`0–8`), `action: "duplicate"`, `action: "merge_down"`, and `action: "create_clipping_group"` (1-call non-destructive Inherit Alpha clipping group).
+
 ## [1.1.0] - 2026-12-15
 
 ### Added

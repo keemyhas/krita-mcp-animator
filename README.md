@@ -26,7 +26,7 @@ A **zero-dependency Node.js MCP (Model Context Protocol) server**, **Qt main-thr
 
 ---
 
-## Available MCP Tools (18)
+## Available MCP Tools (23) & Reference Resources (4)
 
 | Category | Tool | Purpose |
 | --- | --- | --- |
@@ -36,18 +36,29 @@ A **zero-dependency Node.js MCP (Model Context Protocol) server**, **Qt main-thr
 | | `krita_open_document` | Open an existing `.kra`, `.png`, or `.psd` document |
 | | `krita_export_scene` | Export flattened `.png`/`.jpg`/`.psd` or save layered `.kra` |
 | | `krita_capture_canvas` | Capture a scaled PNG preview and return it inline as an MCP image |
-| **Layers & FX** | `krita_manage_layer` | Create (`paintlayer`, `vectorlayer`, `grouplayer`), update, delete, or activate layers |
+| | `krita_check_silhouette` | Inline visual QA returning horizontal mirror (`M`) and/or black silhouette preview |
+| **Layers, Masks & FX** | `krita_manage_layer` | Create, update, delete, duplicate, merge down, `create_clipping_group` (Inherit Alpha), set `alphaLock` & `colorLabel` |
+| | `krita_add_mask` | Attach non-destructive `transparencymask` (paintable via `QPainter`) or `filtermask` to any layer/group |
 | | `krita_import_image` | Import external PNG/JPG assets (e.g. Blender renders, textures) as positioned layers |
 | | `krita_apply_filter` | Apply Krita filters (`gaussian blur`, `hsvadjustment`, `levels`, `sharpen`, etc.) |
 | **Drawing** | `krita_draw_svg` | Inject crisp, editable SVG markup onto vector layers |
 | | `krita_draw_raster` | Draw anti-aliased fills, gradients, shapes, Bezier `path`, text, and transforms |
+| | `krita_draw_symmetric` | Mirror (`mirror_x`, `mirror_y`, `mirror_xy`), `radial`, or `snowflake` symmetric drawing |
+| | `krita_tile_pattern` | Seamless wrap-around tiling across all 9 edge offsets + optional inline NxN tile QA preview |
 | | `krita_execute_python` | Run custom Krita Python scripts (`Krita`, `app`, `doc`, `QtCore`, `QtGui`, `QtWidgets`) |
 | **2D Animation** | `krita_setup_animation` | Configure FPS, clip start/end range, and enable animation on paint layers |
 | | `krita_draw_frame` | Create/select keyframe `N` and paint anti-aliased `QPainter` commands |
 | | `krita_draw_frames_batch` | Draw multiple keyframes in one round-trip (up to 10× faster loops) |
+| | `krita_tween_frames` | Automated 2D tweening with easing (`linear`, `ease_in`, `ease_out`, `ease_in_out`, `overshoot`, `bounce`) + animating on twos (`step: 2`) |
 | | `krita_timeline_control` | Scrub playhead (`set_frame`), toggle `onion_skin`, `duplicate_frame`, or `remove_keyframe` |
 | | `krita_export_spritesheet` | Stitch animation frames into a PNG sprite sheet (strip/grid) + JSON metadata |
 | | `krita_render_animation` | Render numbered PNG frames + optional MP4 (`libx264`/`libopenh264`/`mpeg4`) & palette-optimized GIF |
+
+### Built-in MCP Reference Resources (`resources/list`, `resources/read`)
+- `krita://reference/game-asset-pipeline` — Concept → Block (2× res) → Refine → Polish, 3 lighting essentials, fill/brush setup
+- `krita://reference/layers-masks-filters` — Blending modes, Inherit Alpha clipping, Transparency Masks + Levels, Curves/Cross-Channel "Blend If"
+- `krita://reference/composition-symmetry-tiling` — Grids, guides, snapping, comic panel framing, symmetry/multibrush, wrap-around tiling
+- `krita://reference/animation-and-vectors` — Pose-to-pose 2D animation, onion skinning, transforms (Perspective/Warp/Cage/Liquify), and vectors
 
 ---
 

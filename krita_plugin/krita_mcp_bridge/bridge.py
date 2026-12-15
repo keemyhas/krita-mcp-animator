@@ -10,6 +10,7 @@ import base64
 import contextlib
 import io
 import json
+import math
 import os
 import queue
 import subprocess
@@ -249,9 +250,10 @@ def _create_document(name, width, height, resolution, colorModel, colorDepth, bg
     if doc is None:
         raise RuntimeError("Failed to create document")
 
-    # Fill background layer if requested
-    if bgColor is not None and str(bgColor).lower() != "transparent":
-        color = parse_qcolor(bgColor)
+    # Fill background layer (or clear to transparent when requested)
+    if bgColor is not None:
+        is_trans = str(bgColor).lower() == "transparent"
+        color = QColor(0, 0, 0, 0) if is_trans else parse_qcolor(bgColor)
         root = doc.rootNode()
         bg_layer = None
         if root is not None:
@@ -260,7 +262,6 @@ def _create_document(name, width, height, resolution, colorModel, colorDepth, bg
                     bg_layer = c
                     break
         if bg_layer is not None:
-            # Build a QImage in ARGB32 (BGRA in memory) and write pixel data
             img = QImage(doc.width(), doc.height(), QImage.Format_ARGB32)
             img.fill(color)
             ptr = img.bits()
@@ -339,6 +340,21 @@ def _capture_canvas(maxWidth, outPath):
     }
 
 
+def _apply_layer_props(layer, visible=None, opacity=None, blendingMode=None, inheritAlpha=None, alphaLock=None, colorLabel=None):
+    if visible is not None:
+        layer.setVisible(bool(visible))
+    if opacity is not None:
+        layer.setOpacity(int(opacity))
+    if blendingMode is not None:
+        layer.setBlendingMode(str(blendingMode))
+    if inheritAlpha is not None and hasattr(layer, "setInheritAlpha"):
+        layer.setInheritAlpha(bool(inheritAlpha))
+    if alphaLock is not None and hasattr(layer, "setAlphaLocked"):
+        layer.setAlphaLocked(bool(alphaLock))
+    if colorLabel is not None and hasattr(layer, "setColorLabel"):
+        layer.setColorLabel(int(colorLabel))
+
+
 def _layer_manage(
     action,
     name,
@@ -348,6 +364,11 @@ def _layer_manage(
     visible,
     opacity,
     blendingMode,
+    inheritAlpha=None,
+    alphaLock=None,
+    colorLabel=None,
+    clipLayerName=None,
+    clipBlendingMode=None,
 ):
     doc = _get_active_doc()
     if doc is None:
@@ -364,24 +385,15 @@ def _layer_manage(
                 raise RuntimeError("Parent layer not found: %s" % parentName)
             parent = p
         lt = (layerType or "paintlayer").lower()
-        if lt == "paintlayer":
-            layer = doc.createNode(name or "Paint Layer", "paintlayer")
-        elif lt == "vectorlayer":
-            layer = doc.createNode(name or "Vector Layer", "vectorlayer")
-        elif lt == "grouplayer":
-            layer = doc.createNode(name or "Group Layer", "grouplayer")
+        if lt in ("paintlayer", "vectorlayer", "grouplayer", "filllayer"):
+            layer = doc.createNode(name or lt, lt)
         else:
             raise RuntimeError("Unsupported layerType: %s" % layerType)
         parent.addChildNode(layer, None)
-        if visible is not None:
-            layer.setVisible(bool(visible))
-        if opacity is not None:
-            layer.setOpacity(int(opacity))
-        if blendingMode is not None:
-            layer.setBlendingMode(str(blendingMode))
+        _apply_layer_props(layer, visible, opacity, blendingMode, inheritAlpha, alphaLock, colorLabel)
         doc.refreshProjection()
         doc.waitForDone()
-        return {"action": "create", "name": layer.name()}
+        return {"ok": True, "action": "create", "name": layer.name()}
 
     if action == "delete":
         layer = _find_layer(doc, name)
@@ -390,7 +402,7 @@ def _layer_manage(
         layer.remove()
         doc.refreshProjection()
         doc.waitForDone()
-        return {"action": "delete", "name": name}
+        return {"ok": True, "action": "delete", "name": name}
 
     if action == "update":
         layer = _find_layer(doc, name)
@@ -398,15 +410,10 @@ def _layer_manage(
             raise RuntimeError("Layer not found: %s" % name)
         if newName is not None:
             layer.setName(str(newName))
-        if visible is not None:
-            layer.setVisible(bool(visible))
-        if opacity is not None:
-            layer.setOpacity(int(opacity))
-        if blendingMode is not None:
-            layer.setBlendingMode(str(blendingMode))
+        _apply_layer_props(layer, visible, opacity, blendingMode, inheritAlpha, alphaLock, colorLabel)
         doc.refreshProjection()
         doc.waitForDone()
-        return {"action": "update", "name": layer.name()}
+        return {"ok": True, "action": "update", "name": layer.name()}
 
     if action == "set_active":
         layer = _find_layer(doc, name)
@@ -415,9 +422,365 @@ def _layer_manage(
         doc.setActiveNode(layer)
         doc.refreshProjection()
         doc.waitForDone()
-        return {"action": "set_active", "name": layer.name()}
+        return {"ok": True, "action": "set_active", "name": layer.name()}
+
+    if action == "duplicate":
+        layer = _find_layer(doc, name)
+        if layer is None:
+            raise RuntimeError("Layer not found: %s" % name)
+        dup = layer.duplicate()
+        if newName:
+            dup.setName(str(newName))
+        parent = layer.parentNode() or root
+        parent.addChildNode(dup, layer)
+        _apply_layer_props(dup, visible, opacity, blendingMode, inheritAlpha, alphaLock, colorLabel)
+        doc.refreshProjection()
+        doc.waitForDone()
+        return {"ok": True, "action": "duplicate", "name": dup.name()}
+
+    if action == "merge_down":
+        layer = _find_layer(doc, name)
+        if layer is None:
+            raise RuntimeError("Layer not found: %s" % name)
+        merged = layer.mergeDown()
+        doc.refreshProjection()
+        doc.waitForDone()
+        return {"ok": True, "action": "merge_down", "name": merged.name() if merged else name}
+
+    if action == "create_clipping_group":
+        base_layer = _find_layer(doc, name)
+        if base_layer is None:
+            raise RuntimeError("Base layer not found: %s" % name)
+        parent = base_layer.parentNode() or root
+        grp_name = newName or ("%s_ClipGroup" % base_layer.name())
+        grp = doc.createNode(grp_name, "grouplayer")
+        parent.addChildNode(grp, base_layer)
+        # Move base_layer into grp by duplicating then removing original (safe across Krita 5 builds)
+        base_copy = base_layer.duplicate()
+        base_copy.setName(base_layer.name())
+        grp.addChildNode(base_copy, None)
+        base_layer.remove()
+        clip_name = clipLayerName or ("%s_Clip" % base_copy.name())
+        clip_layer = doc.createNode(clip_name, "paintlayer")
+        grp.addChildNode(clip_layer, base_copy)
+        clip_layer.setInheritAlpha(True)
+        if clipBlendingMode:
+            clip_layer.setBlendingMode(str(clipBlendingMode))
+        elif blendingMode:
+            clip_layer.setBlendingMode(str(blendingMode))
+        if opacity is not None:
+            clip_layer.setOpacity(int(opacity))
+        if colorLabel is not None and hasattr(grp, "setColorLabel"):
+            grp.setColorLabel(int(colorLabel))
+        doc.setActiveNode(clip_layer)
+        doc.refreshProjection()
+        doc.waitForDone()
+        return {
+            "ok": True,
+            "action": "create_clipping_group",
+            "groupName": grp.name(),
+            "baseLayer": base_copy.name(),
+            "clipLayer": clip_layer.name(),
+            "inheritAlpha": True,
+        }
 
     raise RuntimeError("Unknown action: %s" % action)
+
+
+def _mask_add(layerName, maskType, maskName, filterName, filterConfig, commands):
+    app = _get_app()
+    doc = _get_active_doc()
+    if doc is None:
+        raise RuntimeError("No active document")
+    layer = _find_layer(doc, layerName)
+    if layer is None:
+        raise RuntimeError("Layer not found: %s" % layerName)
+    mt = (maskType or "transparencymask").lower()
+    if mt == "transparencymask":
+        mname = maskName or ("%s_Mask" % layer.name())
+        mask = doc.createTransparencyMask(mname)
+        layer.addChildNode(mask, None)
+        if commands:
+            w = doc.width()
+            h = doc.height()
+            img = QImage(w, h, QImage.Format_Grayscale8)
+            img.fill(255)
+            # Paint commands on ARGB32 then convert to Grayscale8 for clean anti-aliased gradients/shapes
+            rgba = QImage(w, h, QImage.Format_ARGB32)
+            rgba.fill(QColor(255, 255, 255, 255))
+            painter = QPainter(rgba)
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            try:
+                _apply_paint_commands(painter, commands)
+            finally:
+                painter.end()
+            gray = rgba.convertToFormat(QImage.Format_Grayscale8)
+            ptr = gray.bits()
+            ptr.setsize(gray.byteCount())
+            mask.setPixelData(bytes(ptr), 0, 0, w, h)
+        doc.refreshProjection()
+        doc.waitForDone()
+        return {"ok": True, "layer": layer.name(), "maskName": mask.name(), "maskType": "transparencymask"}
+
+    if mt == "filtermask":
+        if not filterName:
+            raise RuntimeError("Missing 'filterName' for filtermask")
+        flt = app.filter(filterName)
+        if flt is None:
+            raise RuntimeError("Filter not found: %s" % filterName)
+        cfg = flt.configuration()
+        for k, v in (filterConfig or {}).items():
+            try:
+                cfg.setProperty(k, v)
+            except Exception:
+                pass
+        flt.setConfiguration(cfg)
+        mname = maskName or ("%s_%s" % (layer.name(), filterName))
+        sel = Krita.instance().activeDocument().selection()
+        if sel is None:
+            from krita import Selection
+            sel = Selection()
+            sel.select(0, 0, doc.width(), doc.height(), 255)
+        mask = doc.createFilterMask(mname, flt, sel)
+        layer.addChildNode(mask, None)
+        doc.refreshProjection()
+        doc.waitForDone()
+        return {"ok": True, "layer": layer.name(), "maskName": mask.name(), "maskType": "filtermask", "filterName": filterName}
+
+    raise RuntimeError("Unsupported maskType: %s" % maskType)
+
+
+def _check_silhouette(mode, layerName, maxWidth, outPath):
+    doc = _get_active_doc()
+    if doc is None:
+        raise RuntimeError("No active document")
+    w = doc.width()
+    h = doc.height()
+    if layerName:
+        layer = _find_layer(doc, layerName)
+        if layer is None:
+            raise RuntimeError("Layer not found: %s" % layerName)
+        raw = layer.pixelData(0, 0, w, h)
+        src = QImage(raw, w, h, w * 4, QImage.Format_ARGB32).copy()
+    else:
+        src = doc.projection(0, 0, w, h).convertToFormat(QImage.Format_ARGB32)
+
+    m = (mode or "both").lower()
+
+    def make_silhouette(qimg):
+        # Black silhouette on light neutral gray background so shape reads unmistakably
+        sil = QImage(qimg.width(), qimg.height(), QImage.Format_ARGB32)
+        sil.fill(QColor(235, 238, 242, 255))
+        mask_img = qimg.copy()
+        p = QPainter(mask_img)
+        p.setCompositionMode(QPainter.CompositionMode_SourceIn)
+        p.fillRect(0, 0, mask_img.width(), mask_img.height(), QColor(15, 18, 28, 255))
+        p.end()
+        p2 = QPainter(sil)
+        p2.drawImage(0, 0, mask_img)
+        p2.end()
+        return sil
+
+    if m == "mirror":
+        out_img = src.mirrored(True, False)
+    elif m == "silhouette":
+        out_img = make_silhouette(src)
+    else:
+        # Side-by-side: left = horizontal mirror, right = black silhouette
+        mir = src.mirrored(True, False)
+        sil = make_silhouette(src)
+        out_img = QImage(w * 2, h, QImage.Format_ARGB32)
+        p = QPainter(out_img)
+        p.drawImage(0, 0, mir)
+        p.drawImage(w, 0, sil)
+        p.end()
+
+    mw = int(maxWidth or 1024)
+    if out_img.width() > mw:
+        out_img = out_img.scaledToWidth(mw, Qt.SmoothTransformation)
+
+    if not outPath:
+        fd, outPath = tempfile.mkstemp(prefix="krita_qa_", suffix=".png")
+        os.close(fd)
+    os.makedirs(os.path.dirname(os.path.abspath(outPath)), exist_ok=True)
+    out_img.save(outPath, "PNG")
+    with open(outPath, "rb") as f:
+        b64 = base64.b64encode(f.read()).decode("ascii")
+    return {
+        "ok": True,
+        "mode": m,
+        "layerName": layerName,
+        "path": outPath,
+        "width": out_img.width(),
+        "height": out_img.height(),
+        "base64Png": b64,
+    }
+
+
+def _draw_symmetric(layerName, mode, copies, cx, cy, clear, commands):
+    doc = _get_active_doc()
+    if doc is None:
+        raise RuntimeError("No active document")
+    layer = _find_layer(doc, layerName)
+    if layer is None or layer.type() != "paintlayer":
+        root = doc.rootNode()
+        layer = doc.createNode(layerName or "Symmetry", "paintlayer")
+        root.addChildNode(layer, None)
+
+    w = doc.width()
+    h = doc.height()
+    ax = w / 2.0 if cx is None else float(cx)
+    ay = h / 2.0 if cy is None else float(cy)
+    n = max(1, int(copies or 4))
+    m = (mode or "mirror_x").lower()
+
+    img = QImage(w, h, QImage.Format_ARGB32)
+    img.fill(Qt.transparent)
+    if not clear:
+        try:
+            existing = layer.pixelData(0, 0, w, h)
+            if existing:
+                img = QImage(existing, w, h, w * 4, QImage.Format_ARGB32).copy()
+        except Exception:
+            pass
+
+    painter = QPainter(img)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+    def draw_with_transform(angle_deg=0.0, sx=1.0, sy=1.0):
+        painter.save()
+        painter.translate(ax, ay)
+        if angle_deg:
+            painter.rotate(angle_deg)
+        if sx != 1.0 or sy != 1.0:
+            painter.scale(sx, sy)
+        painter.translate(-ax, -ay)
+        _apply_paint_commands(painter, commands or [])
+        painter.restore()
+
+    try:
+        if m == "mirror_x":
+            draw_with_transform(0.0, 1.0, 1.0)
+            draw_with_transform(0.0, -1.0, 1.0)
+        elif m == "mirror_y":
+            draw_with_transform(0.0, 1.0, 1.0)
+            draw_with_transform(0.0, 1.0, -1.0)
+        elif m == "mirror_xy":
+            draw_with_transform(0.0, 1.0, 1.0)
+            draw_with_transform(0.0, -1.0, 1.0)
+            draw_with_transform(0.0, 1.0, -1.0)
+            draw_with_transform(0.0, -1.0, -1.0)
+        elif m == "radial":
+            step = 360.0 / n
+            for i in range(n):
+                draw_with_transform(i * step, 1.0, 1.0)
+        elif m == "snowflake":
+            step = 360.0 / n
+            for i in range(n):
+                draw_with_transform(i * step, 1.0, 1.0)
+                draw_with_transform(i * step, -1.0, 1.0)
+        else:
+            raise RuntimeError("Unknown symmetry mode: %s" % mode)
+    finally:
+        painter.end()
+
+    ptr = img.bits()
+    ptr.setsize(img.byteCount())
+    layer.setPixelData(bytes(ptr), 0, 0, w, h)
+    doc.refreshProjection()
+    doc.waitForDone()
+    return {
+        "ok": True,
+        "layer": layer.name(),
+        "mode": m,
+        "copies": n,
+        "center": [ax, ay],
+        "width": w,
+        "height": h,
+    }
+
+
+def _tile_pattern(layerName, clear, commands, previewRepeat, previewMaxWidth, outPath, toggleWrapAround):
+    app = _get_app()
+    doc = _get_active_doc()
+    if doc is None:
+        raise RuntimeError("No active document")
+
+    if toggleWrapAround is not None:
+        act = app.action("wrap_around_mode")
+        if act is not None and bool(act.isChecked()) != bool(toggleWrapAround):
+            act.trigger()
+
+    layer = _find_layer(doc, layerName)
+    if layer is None or layer.type() != "paintlayer":
+        root = doc.rootNode()
+        layer = doc.createNode(layerName or "TilePattern", "paintlayer")
+        root.addChildNode(layer, None)
+
+    w = doc.width()
+    h = doc.height()
+    img = QImage(w, h, QImage.Format_ARGB32)
+    img.fill(Qt.transparent)
+    if not clear:
+        try:
+            existing = layer.pixelData(0, 0, w, h)
+            if existing:
+                img = QImage(existing, w, h, w * 4, QImage.Format_ARGB32).copy()
+        except Exception:
+            pass
+
+    if commands:
+        painter = QPainter(img)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        try:
+            # Wrap-around render across all 3x3 periodic edge offsets for zero-seam tiling
+            for dy in (-h, 0, h):
+                for dx in (-w, 0, w):
+                    painter.save()
+                    painter.translate(dx, dy)
+                    _apply_paint_commands(painter, commands)
+                    painter.restore()
+        finally:
+            painter.end()
+
+        ptr = img.bits()
+        ptr.setsize(img.byteCount())
+        layer.setPixelData(bytes(ptr), 0, 0, w, h)
+        doc.refreshProjection()
+        doc.waitForDone()
+
+    result = {"ok": True, "layer": layer.name(), "width": w, "height": h}
+    rep = int(previewRepeat or 0)
+    if rep >= 2:
+        rep = min(rep, 5)
+        tile = doc.projection(0, 0, w, h).convertToFormat(QImage.Format_ARGB32)
+        mw = int(previewMaxWidth or 900)
+        tile_w = max(32, mw // rep)
+        tile_h = max(32, int(round(tile_w * (h / float(w)))))
+        scaled_tile = tile.scaled(tile_w, tile_h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        grid = QImage(tile_w * rep, tile_h * rep, QImage.Format_ARGB32)
+        p = QPainter(grid)
+        for ry in range(rep):
+            for rx in range(rep):
+                p.drawImage(rx * tile_w, ry * tile_h, scaled_tile)
+        p.end()
+        if not outPath:
+            fd, outPath = tempfile.mkstemp(prefix="krita_tile_", suffix=".png")
+            os.close(fd)
+        os.makedirs(os.path.dirname(os.path.abspath(outPath)), exist_ok=True)
+        grid.save(outPath, "PNG")
+        with open(outPath, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode("ascii")
+        result.update({
+            "previewRepeat": rep,
+            "previewPath": outPath,
+            "previewWidth": grid.width(),
+            "previewHeight": grid.height(),
+            "base64Png": b64,
+        })
+    return result
 
 
 def _layer_import_image(
@@ -874,6 +1237,96 @@ def _animation_draw_frame(layerName, frame, clear, commands):
     return {"ok": True, "layer": layer.name(), "frame": f, "width": w, "height": h}
 
 
+def _ease(t, mode="ease_in_out"):
+    t = max(0.0, min(1.0, float(t)))
+    m = (mode or "ease_in_out").lower()
+    if m == "linear":
+        return t
+    if m == "ease_in":
+        return t * t
+    if m == "ease_out":
+        return 1.0 - (1.0 - t) * (1.0 - t)
+    if m == "ease_in_out":
+        return 2.0 * t * t if t < 0.5 else 1.0 - ((-2.0 * t + 2.0) ** 2) / 2.0
+    if m == "overshoot":
+        c1 = 1.70158
+        c3 = c1 + 1.0
+        return 1.0 + c3 * ((t - 1.0) ** 3) + c1 * ((t - 1.0) ** 2)
+    if m == "bounce":
+        n1, d1 = 7.5625, 2.75
+        if t < 1.0 / d1:
+            return n1 * t * t
+        if t < 2.0 / d1:
+            t -= 1.5 / d1
+            return n1 * t * t + 0.75
+        if t < 2.5 / d1:
+            t -= 2.25 / d1
+            return n1 * t * t + 0.9375
+        t -= 2.625 / d1
+        return n1 * t * t + 0.984375
+    return t
+
+
+def _animation_tween(layerName, startFrame, endFrame, commands, fromTransform, toTransform, easing, pivot, clear, step):
+    sf = int(startFrame)
+    ef = int(endFrame)
+    st = max(1, int(step or 1))
+    if ef < sf:
+        raise RuntimeError("endFrame must be >= startFrame")
+    ft = fromTransform or {}
+    tt = toTransform or {}
+    px = None if not pivot else float(pivot[0])
+    py = None if not pivot else float(pivot[1])
+
+    def lerp(key, default_val):
+        a = float(ft.get(key, default_val))
+        b = float(tt.get(key, a))
+        return a, b
+
+    x0, x1 = lerp("x", 0.0)
+    y0, y1 = lerp("y", 0.0)
+    r0, r1 = lerp("rotate", 0.0)
+    sx0, sx1 = lerp("scaleX", 1.0)
+    sy0, sy1 = lerp("scaleY", sx0 if "scaleY" not in ft else ft["scaleY"])
+    if "scaleY" not in tt and "scaleX" in tt:
+        sy1 = sx1
+    op0, op1 = lerp("opacity", 1.0)
+
+    span = max(1, ef - sf)
+    drawn = []
+    for f in range(sf, ef + 1, st):
+        u = _ease((f - sf) / float(span), easing)
+        dx = x0 + (x1 - x0) * u
+        dy = y0 + (y1 - y0) * u
+        deg = r0 + (r1 - r0) * u
+        sx = sx0 + (sx1 - sx0) * u
+        sy = sy0 + (sy1 - sy0) * u
+        op = max(0.0, min(1.0, op0 + (op1 - op0) * u))
+
+        frame_cmds = [{"type": "save"}, {"type": "opacity", "value": op}]
+        if dx != 0.0 or dy != 0.0:
+            frame_cmds.append({"type": "translate", "dx": dx, "dy": dy})
+        if deg != 0.0:
+            rot_cmd = {"type": "rotate", "degrees": deg}
+            if px is not None and py is not None:
+                rot_cmd["cx"] = px
+                rot_cmd["cy"] = py
+            frame_cmds.append(rot_cmd)
+        if sx != 1.0 or sy != 1.0:
+            sc_cmd = {"type": "scale", "sx": sx, "sy": sy}
+            if px is not None and py is not None:
+                sc_cmd["cx"] = px
+                sc_cmd["cy"] = py
+            frame_cmds.append(sc_cmd)
+        frame_cmds.extend(commands or [])
+        frame_cmds.append({"type": "restore"})
+
+        _animation_draw_frame(layerName, f, True if clear is None else bool(clear), frame_cmds)
+        drawn.append(f)
+
+    return {"ok": True, "layer": layerName, "easing": easing or "ease_in_out", "framesDrawn": drawn, "count": len(drawn)}
+
+
 def _animation_draw_frames_batch(layerName, frames):
     drawn = []
     for item in (frames or []):
@@ -1132,6 +1585,21 @@ def _handle_animation_draw_frame(payload):
     )
 
 
+def _handle_animation_tween(payload):
+    return _animation_tween(
+        payload.get("layerName", "TweenLayer"),
+        payload.get("startFrame", 0),
+        payload.get("endFrame", 12),
+        payload.get("commands", []),
+        payload.get("from", {}),
+        payload.get("to", {}),
+        payload.get("easing", "ease_in_out"),
+        payload.get("pivot"),
+        payload.get("clear", True),
+        payload.get("step", 1),
+    )
+
+
 def _handle_animation_draw_frames_batch(payload):
     return _animation_draw_frames_batch(
         payload.get("layerName", "AnimLayer"),
@@ -1269,6 +1737,58 @@ def _handle_layer_manage(payload):
         payload.get("visible"),
         payload.get("opacity"),
         payload.get("blendingMode"),
+        payload.get("inheritAlpha"),
+        payload.get("alphaLock"),
+        payload.get("colorLabel"),
+        payload.get("clipLayerName"),
+        payload.get("clipBlendingMode"),
+    )
+
+
+def _handle_mask_add(payload):
+    layerName = payload.get("layerName")
+    if not layerName:
+        raise RuntimeError("Missing 'layerName'")
+    return _mask_add(
+        layerName,
+        payload.get("maskType", "transparencymask"),
+        payload.get("maskName"),
+        payload.get("filterName"),
+        payload.get("filterConfig", {}),
+        payload.get("commands"),
+    )
+
+
+def _handle_check_silhouette(payload):
+    return _check_silhouette(
+        payload.get("mode", "both"),
+        payload.get("layerName"),
+        payload.get("maxWidth", 1024),
+        payload.get("outPath"),
+    )
+
+
+def _handle_draw_symmetric(payload):
+    return _draw_symmetric(
+        payload.get("layerName", "Symmetry"),
+        payload.get("mode", "mirror_x"),
+        payload.get("copies", 4),
+        payload.get("cx"),
+        payload.get("cy"),
+        bool(payload.get("clear", False)),
+        payload.get("commands", []),
+    )
+
+
+def _handle_tile_pattern(payload):
+    return _tile_pattern(
+        payload.get("layerName", "TilePattern"),
+        bool(payload.get("clear", False)),
+        payload.get("commands", []),
+        payload.get("previewRepeat", 0),
+        payload.get("previewMaxWidth", 900),
+        payload.get("outPath"),
+        payload.get("toggleWrapAround"),
     )
 
 
@@ -1391,14 +1911,22 @@ class Handler(BaseHTTPRequestHandler):
             self._dispatch(_handle_document_export, payload)
         elif path == "/canvas/capture":
             self._dispatch(_handle_canvas_capture, payload)
+        elif path == "/canvas/check_silhouette":
+            self._dispatch(_handle_check_silhouette, payload)
         elif path == "/layer/manage":
             self._dispatch(_handle_layer_manage, payload)
+        elif path == "/mask/add":
+            self._dispatch(_handle_mask_add, payload)
         elif path == "/layer/import_image":
             self._dispatch(_handle_layer_import_image, payload)
         elif path == "/draw/svg":
             self._dispatch(_handle_draw_svg, payload)
         elif path == "/draw/raster":
             self._dispatch(_handle_draw_raster, payload)
+        elif path == "/draw/symmetric":
+            self._dispatch(_handle_draw_symmetric, payload)
+        elif path == "/draw/tile_pattern":
+            self._dispatch(_handle_tile_pattern, payload)
         elif path == "/filter/apply":
             self._dispatch(_handle_filter_apply, payload)
         elif path == "/python/execute":
@@ -1409,6 +1937,8 @@ class Handler(BaseHTTPRequestHandler):
             self._dispatch(_handle_animation_draw_frame, payload)
         elif path == "/animation/draw_frames_batch":
             self._dispatch(_handle_animation_draw_frames_batch, payload)
+        elif path == "/animation/tween":
+            self._dispatch(_handle_animation_tween, payload)
         elif path == "/animation/timeline":
             self._dispatch(_handle_animation_timeline, payload)
         elif path == "/animation/spritesheet":

@@ -53,7 +53,9 @@ const requests = [
   { jsonrpc: "2.0", method: "notifications/initialized" },
   { jsonrpc: "2.0", id: 2, method: "ping" },
   { jsonrpc: "2.0", id: 3, method: "tools/list" },
-  { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "krita_health", arguments: {} } },
+  { jsonrpc: "2.0", id: 4, method: "resources/list" },
+  { jsonrpc: "2.0", id: 5, method: "resources/read", params: { uri: "krita://reference/layers-masks-filters" } },
+  { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "krita_health", arguments: {} } },
 ];
 
 for (const req of requests) {
@@ -69,12 +71,12 @@ const responses = stdoutBuf
   .filter(Boolean)
   .map((line) => JSON.parse(line));
 
-assert.equal(responses.length, 4, `Expected 4 JSON-RPC responses, got ${responses.length}`);
+assert.equal(responses.length, 6, `Expected 6 JSON-RPC responses, got ${responses.length}`);
 assert.equal(responses[0].result.serverInfo.name, "krita-mcp-animator");
 assert.deepEqual(responses[1].result, {});
 
 const tools = responses[2].result.tools;
-assert.equal(tools.length, 18, `Expected 18 MCP tools, got ${tools.length}`);
+assert.equal(tools.length, 23, `Expected 23 MCP tools, got ${tools.length}`);
 
 const expectedTools = [
   "krita_health",
@@ -84,14 +86,19 @@ const expectedTools = [
   "krita_export_scene",
   "krita_capture_canvas",
   "krita_manage_layer",
+  "krita_add_mask",
+  "krita_check_silhouette",
   "krita_import_image",
   "krita_draw_svg",
   "krita_draw_raster",
+  "krita_draw_symmetric",
+  "krita_tile_pattern",
   "krita_apply_filter",
   "krita_execute_python",
   "krita_setup_animation",
   "krita_draw_frame",
   "krita_draw_frames_batch",
+  "krita_tween_frames",
   "krita_timeline_control",
   "krita_export_spritesheet",
   "krita_render_animation",
@@ -102,5 +109,10 @@ for (const expected of expectedTools) {
   assert.ok(toolNames.has(expected), `Missing MCP tool: ${expected}`);
 }
 
-assert.equal(responses[3].result.isError, true, "Unreachable bridge should return graceful isError: true");
-console.log(`[PASS] MCP handshake verified (${tools.length} tools, graceful error handling OK)`);
+const resources = responses[3].result.resources;
+assert.equal(resources.length, 4, `Expected 4 MCP resources, got ${resources.length}`);
+const readText = responses[4].result.contents?.[0]?.text || "";
+assert.ok(readText.includes("Inherit Alpha"), "Reference resource content did not load expected markdown");
+
+assert.equal(responses[5].result.isError, true, "Unreachable bridge should return graceful isError: true");
+console.log(`[PASS] MCP handshake verified (${tools.length} tools, ${resources.length} resources, graceful error handling OK)`);

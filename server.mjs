@@ -1,10 +1,46 @@
 #!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REFS_DIR = path.join(__dirname, "skills", "krita-mcp-animator", "references");
 const BRIDGE_URL = (process.env.KRITA_BRIDGE_URL || "http://127.0.0.1:5678").replace(/\/+$/, "");
 const PROTOCOL_VERSION = "2024-11-05";
-const SERVER_INFO = { name: "krita-mcp-animator", version: "1.1.0" };
+const SERVER_INFO = { name: "krita-mcp-animator", version: "1.2.0" };
 const FETCH_TIMEOUT_MS = 125_000;
+
+const RESOURCES = [
+  {
+    uri: "krita://reference/game-asset-pipeline",
+    name: "Krita Game Asset & Sprite Pipeline",
+    description: "4-stage pipeline (Concept -> Block at 2x -> Refine -> Polish), 3 blocking techniques, 3 lighting essentials, brush/fill settings, and QA tricks.",
+    mimeType: "text/markdown",
+    file: "game-asset-pipeline.md",
+  },
+  {
+    uri: "krita://reference/layers-masks-filters",
+    name: "Krita Layers, Blending Modes, Masks & Filters",
+    description: "Blending modes, Inherit Alpha clipping groups, Transparency Masks + Levels, Color Adjustment Curves, Gradient Map, and Cross-Channel Curves ('Blend If').",
+    mimeType: "text/markdown",
+    file: "layers-masks-filters.md",
+  },
+  {
+    uri: "krita://reference/composition-symmetry-tiling",
+    name: "Krita Composition, Grids, Symmetry & Wrap-Around Tiling",
+    description: "Grids, guides, snapping, comic strip panel framing, symmetry/multibrush/snowflake modes, and wrap-around seamless tiling.",
+    mimeType: "text/markdown",
+    file: "composition-symmetry-tiling.md",
+  },
+  {
+    uri: "krita://reference/animation-and-vectors",
+    name: "Krita 2D Pose-to-Pose Animation, Transforms & Vectors",
+    description: "Traditional pose-to-pose animation, onion skinning, timeline navigation, Free/Perspective/Warp/Cage/Liquify transforms, and vector layers.",
+    mimeType: "text/markdown",
+    file: "animation-and-vectors.md",
+  },
+];
 
 function log(...args) {
   try {
@@ -195,30 +231,76 @@ const TOOLS = [
   {
     name: "krita_manage_layer",
     description:
-      "Manage layers in the active document. Actions: 'create' (add a new layer), 'delete', 'rename', 'set_visible', 'set_opacity', 'set_blending_mode', 'select', 'duplicate', 'move_up', 'move_down', 'list'.",
+      "Manage layers in the active document: create, delete, update, set_active, duplicate, merge_down, or create_clipping_group (non-destructive Inherit Alpha clipping group). Supports inheritAlpha, alphaLock, colorLabel (0-8), visibility, opacity, and blendingMode.",
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          description:
-            "Operation to perform: create, delete, rename, set_visible, set_opacity, set_blending_mode, select, duplicate, move_up, move_down, list.",
+          enum: ["create", "delete", "update", "set_active", "duplicate", "merge_down", "create_clipping_group"],
+          description: "Layer operation to perform.",
         },
-        name: { type: "string", description: "Target layer name (for existing layers)." },
+        name: { type: "string", description: "Target layer name (or name for new layer)." },
         layerType: {
           type: "string",
           description: "Layer type when creating: 'paintlayer' (default), 'grouplayer', 'vectorlayer', 'filllayer'.",
         },
         parentName: { type: "string", description: "Optional parent group layer name when creating." },
-        newName: { type: "string", description: "New name for rename action." },
-        visible: { type: "boolean", description: "Visibility flag for set_visible." },
-        opacity: { type: "number", minimum: 0, maximum: 255, description: "Opacity (0-255) for set_opacity." },
+        newName: { type: "string", description: "New name for update/duplicate, or group name for create_clipping_group." },
+        visible: { type: "boolean", description: "Visibility flag." },
+        opacity: { type: "number", minimum: 0, maximum: 255, description: "Opacity (0-255)." },
         blendingMode: {
           type: "string",
-          description: "Blending mode name for set_blending_mode (e.g. 'normal', 'multiply', 'screen', 'overlay').",
+          description: "Blending mode (e.g. 'normal', 'multiply', 'screen', 'overlay', 'color_dodge', 'color', 'greater').",
         },
+        inheritAlpha: { type: "boolean", description: "Enable/disable Inherit Alpha clipping on the layer/group." },
+        alphaLock: { type: "boolean", description: "Enable/disable Preserve Alpha (Alpha Lock) on the layer." },
+        colorLabel: { type: "integer", minimum: 0, maximum: 8, description: "Krita layer color tag index (0=none, 1-8=colors)." },
+        clipLayerName: { type: "string", description: "Name for the clipped paint layer created by create_clipping_group." },
+        clipBlendingMode: { type: "string", description: "Optional blending mode for the clipped child layer (e.g. 'multiply')." },
       },
       required: ["action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_add_mask",
+    description:
+      "Attach a non-destructive 'transparencymask' (optionally painted with grayscale QPainter gradients/shapes) or 'filtermask' (e.g. gaussian blur, hsvadjustment, levels, colorbalance) to any layer or group.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        layerName: { type: "string", description: "Target layer or group name." },
+        maskType: {
+          type: "string",
+          enum: ["transparencymask", "filtermask"],
+          description: "Type of mask to attach (default 'transparencymask').",
+        },
+        maskName: { type: "string", description: "Optional name for the new mask." },
+        filterName: { type: "string", description: "Krita filter ID (required when maskType is 'filtermask')." },
+        filterConfig: { type: "object", description: "Filter configuration properties.", additionalProperties: true },
+        commands: {
+          type: "array",
+          description: "Optional QPainter grayscale commands for transparencymask (white=#FFFFFF opaque, black=#000000 hidden).",
+          items: { type: "object", additionalProperties: true },
+        },
+      },
+      required: ["layerName"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_check_silhouette",
+    description:
+      "Visual QA tool returning an inline PNG showing the canvas (or a single layer) horizontally mirrored ('mirror'), as a pure dark silhouette ('silhouette'), or side-by-side ('both', default) to spot proportion skew and weak silhouettes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        mode: { type: "string", enum: ["both", "mirror", "silhouette"], description: "Inspection mode (default 'both')." },
+        layerName: { type: "string", description: "Optional single layer name to inspect instead of full canvas projection." },
+        maxWidth: { type: "integer", minimum: 64, description: "Max preview width in pixels (default 1024)." },
+        outPath: { type: "string", description: "Optional file path to save the QA PNG." },
+      },
       additionalProperties: false,
     },
   },
@@ -274,6 +356,55 @@ const TOOLS = [
         },
       },
       required: ["commands"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_draw_symmetric",
+    description:
+      "Draw anti-aliased QPainter commands with automatic symmetry mirroring or radial replication: mirror_x, mirror_y, mirror_xy, radial (N rotated copies), or snowflake (N rotated + mirrored copies, matching Krita's Multibrush Snowflake mode).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        layerName: { type: "string", description: "Target paint layer name (created if missing)." },
+        mode: {
+          type: "string",
+          enum: ["mirror_x", "mirror_y", "mirror_xy", "radial", "snowflake"],
+          description: "Symmetry replication mode (default 'mirror_x').",
+        },
+        copies: { type: "integer", minimum: 2, maximum: 32, description: "Number of radial/snowflake axes (default 4)." },
+        cx: { type: "number", description: "Symmetry center X (defaults to canvas center)." },
+        cy: { type: "number", description: "Symmetry center Y (defaults to canvas center)." },
+        clear: { type: "boolean", description: "If true, clear the layer before drawing." },
+        commands: {
+          type: "array",
+          description: "List of QPainter commands replicated across the symmetry axes.",
+          items: { type: "object", additionalProperties: true },
+        },
+      },
+      required: ["commands"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_tile_pattern",
+    description:
+      "Draw seamless wrap-around tiling textures by wrapping QPainter commands across all 9 periodic edge offsets (zero seams), optionally toggling Krita's Wrap-Around view mode and returning an inline NxN tiled preview image (e.g. previewRepeat: 3) to inspect for repetition artifacts.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        layerName: { type: "string", description: "Target paint layer name (created if missing)." },
+        clear: { type: "boolean", description: "If true, clear the layer before drawing." },
+        commands: {
+          type: "array",
+          description: "QPainter commands rendered seamlessly across canvas edges.",
+          items: { type: "object", additionalProperties: true },
+        },
+        previewRepeat: { type: "integer", minimum: 2, maximum: 5, description: "Optional NxN repeat grid preview returned inline as PNG (e.g. 3 for 3x3)." },
+        previewMaxWidth: { type: "integer", minimum: 128, description: "Max width of the preview PNG (default 900)." },
+        outPath: { type: "string", description: "Optional file path to save the NxN preview PNG." },
+        toggleWrapAround: { type: "boolean", description: "Optional boolean to enable/disable Krita's live Wrap-Around viewport mode." },
+      },
       additionalProperties: false,
     },
   },
@@ -373,6 +504,50 @@ const TOOLS = [
         },
       },
       required: ["layerName", "frames"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_tween_frames",
+    description:
+      "Automated 2D keyframe tweening: interpolates a list of QPainter commands from startFrame to endFrame with easing (linear, ease_in, ease_out, ease_in_out, overshoot, bounce) across position (x, y), rotation, squash/stretch (scaleX, scaleY), and opacity—optionally on twos (step: 2).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        layerName: { type: "string", description: "Target animated paint layer name." },
+        startFrame: { type: "integer", minimum: 0, description: "First frame index." },
+        endFrame: { type: "integer", minimum: 0, description: "Last frame index." },
+        step: { type: "integer", minimum: 1, description: "Frame step (1 = on ones, 2 = animate on twos)." },
+        easing: {
+          type: "string",
+          enum: ["linear", "ease_in", "ease_out", "ease_in_out", "overshoot", "bounce"],
+          description: "Easing curve (default 'ease_in_out').",
+        },
+        pivot: {
+          type: "array",
+          items: { type: "number" },
+          minItems: 2,
+          maxItems: 2,
+          description: "Optional [cx, cy] pivot point for rotation and squash/stretch scaling.",
+        },
+        from: {
+          type: "object",
+          description: "Start transform values: { x?, y?, rotate?, scaleX?, scaleY?, opacity? }.",
+          additionalProperties: true,
+        },
+        to: {
+          type: "object",
+          description: "End transform values: { x?, y?, rotate?, scaleX?, scaleY?, opacity? }.",
+          additionalProperties: true,
+        },
+        clear: { type: "boolean", description: "If true (default), clear each frame before drawing." },
+        commands: {
+          type: "array",
+          description: "QPainter commands for the subject being tweened.",
+          items: { type: "object", additionalProperties: true },
+        },
+      },
+      required: ["layerName", "startFrame", "endFrame", "commands"],
       additionalProperties: false,
     },
   },
@@ -512,10 +687,51 @@ async function callTool(name, args) {
         "visible",
         "opacity",
         "blendingMode",
+        "inheritAlpha",
+        "alphaLock",
+        "colorLabel",
+        "clipLayerName",
+        "clipBlendingMode",
       ]);
       const r = await bridgeRequest("POST", "/layer/manage", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_add_mask": {
+      const body = pickDefined(a, [
+        "layerName",
+        "maskType",
+        "maskName",
+        "filterName",
+        "filterConfig",
+        "commands",
+      ]);
+      const r = await bridgeRequest("POST", "/mask/add", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_check_silhouette": {
+      const body = pickDefined(a, ["mode", "layerName", "maxWidth", "outPath"]);
+      const r = await bridgeRequest("POST", "/canvas/check_silhouette", body);
+      if (!r.ok) return errorResult(r.error);
+      const d = r.data?.data ?? r.data ?? {};
+      const content = [
+        textContent(
+          stringifyResult({
+            mode: d.mode,
+            layerName: d.layerName ?? null,
+            path: d.path,
+            width: d.width,
+            height: d.height,
+          })
+        ),
+      ];
+      if (d.base64Png) {
+        content.push({ type: "image", data: d.base64Png, mimeType: "image/png" });
+      }
+      return { content };
     }
 
     case "krita_import_image": {
@@ -546,6 +762,43 @@ async function callTool(name, args) {
       const r = await bridgeRequest("POST", "/draw/raster", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_draw_symmetric": {
+      const body = pickDefined(a, ["layerName", "mode", "copies", "cx", "cy", "clear", "commands"]);
+      const r = await bridgeRequest("POST", "/draw/symmetric", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_tile_pattern": {
+      const body = pickDefined(a, [
+        "layerName",
+        "clear",
+        "commands",
+        "previewRepeat",
+        "previewMaxWidth",
+        "outPath",
+        "toggleWrapAround",
+      ]);
+      const r = await bridgeRequest("POST", "/draw/tile_pattern", body);
+      if (!r.ok) return errorResult(r.error);
+      const d = r.data?.data ?? r.data ?? {};
+      const content = [
+        textContent(
+          stringifyResult({
+            layer: d.layer,
+            width: d.width,
+            height: d.height,
+            previewRepeat: d.previewRepeat ?? 0,
+            previewPath: d.previewPath ?? null,
+          })
+        ),
+      ];
+      if (d.base64Png) {
+        content.push({ type: "image", data: d.base64Png, mimeType: "image/png" });
+      }
+      return { content };
     }
 
     case "krita_apply_filter": {
@@ -579,6 +832,24 @@ async function callTool(name, args) {
     case "krita_draw_frames_batch": {
       const body = pickDefined(a, ["layerName", "frames"]);
       const r = await bridgeRequest("POST", "/animation/draw_frames_batch", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_tween_frames": {
+      const body = pickDefined(a, [
+        "layerName",
+        "startFrame",
+        "endFrame",
+        "step",
+        "easing",
+        "pivot",
+        "from",
+        "to",
+        "clear",
+        "commands",
+      ]);
+      const r = await bridgeRequest("POST", "/animation/tween", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(r.data));
     }
@@ -665,7 +936,7 @@ async function handleMessage(msg) {
       case "initialize": {
         sendResult(id, {
           protocolVersion: PROTOCOL_VERSION,
-          capabilities: { tools: {} },
+          capabilities: { tools: {}, resources: {} },
           serverInfo: SERVER_INFO,
         });
         return;
@@ -673,6 +944,36 @@ async function handleMessage(msg) {
 
       case "ping": {
         sendResult(id, {});
+        return;
+      }
+
+      case "resources/list": {
+        sendResult(id, {
+          resources: RESOURCES.map(({ uri, name, description, mimeType }) => ({
+            uri,
+            name,
+            description,
+            mimeType,
+          })),
+        });
+        return;
+      }
+
+      case "resources/read": {
+        const uri = params?.uri;
+        const entry = RESOURCES.find((r) => r.uri === uri);
+        if (!entry) {
+          sendError(id, -32002, `Resource not found: ${uri}`);
+          return;
+        }
+        try {
+          const text = fs.readFileSync(path.join(REFS_DIR, entry.file), "utf8");
+          sendResult(id, {
+            contents: [{ uri: entry.uri, mimeType: entry.mimeType, text }],
+          });
+        } catch (err) {
+          sendError(id, -32603, `Failed to read resource '${uri}': ${err?.message || String(err)}`);
+        }
         return;
       }
 
