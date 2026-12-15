@@ -2,6 +2,16 @@
 
 All notable changes to `krita-mcp-animator` are documented here.
 
+## [1.4.3] - 2026-12-15
+
+### Added
+- **Glama Inspection & Registry Support**: Added `glama.json` (maintainer schema), hardened non-root `Dockerfile` + `.dockerignore` for automated MCP Inspector & quality grading, `smithery.yaml` stdio configuration, and `SECURITY.md`.
+
+## [1.4.2] - 2026-12-15
+
+### Added
+- **Glama MCP Directory Verification**: Added live Glama score badge, directory card, and MCP Inspector link to `README.md`.
+
 ## [1.4.1] - 2026-12-15
 
 ### Added

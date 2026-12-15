@@ -1,0 +1,14 @@
+.git
+.github
+assets
+examples
+test
+test-out
+*.gif
+*.mp4
+*.png
+*.kra
+artist_frames
+demo_frames
+rogue_reflection
+rogue_reflection_studio

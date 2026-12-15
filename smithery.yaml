@@ -1,0 +1,19 @@
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      kritaBridgeUrl:
+        type: string
+        default: "http://127.0.0.1:5678"
+        description: "Local HTTP URL of the Krita MCP Bridge plugin (default: http://127.0.0.1:5678)."
+  commandFunction: |-
+    (config) => ({
+      command: "node",
+      args: ["server.mjs"],
+      env: {
+        KRITA_BRIDGE_URL: config.kritaBridgeUrl || "http://127.0.0.1:5678"
+      }
+    })
+  exampleConfig:
+    kritaBridgeUrl: "http://127.0.0.1:5678"
