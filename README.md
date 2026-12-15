@@ -1,6 +1,7 @@
 # Krita MCP Animator
 
 [![CI](https://github.com/keemyhas/krita-mcp-animator/actions/workflows/ci.yml/badge.svg)](https://github.com/keemyhas/krita-mcp-animator/actions/workflows/ci.yml)
+[![Glama MCP Server](https://glama.ai/mcp/servers/keemyhas/krita-mcp-animator/badges/score.svg)](https://glama.ai/mcp/servers/keemyhas/krita-mcp-animator)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
 
@@ -177,6 +178,17 @@ Try the live runnable examples (with Krita running and bridge enabled):
 node examples/sunset-orb.mjs
 node examples/artist-at-desk.mjs
 ```
+
+---
+
+## Glama MCP Directory
+
+[![Krita MCP Animator MCP server](https://glama.ai/mcp/servers/keemyhas/krita-mcp-animator/badges/card.svg)](https://glama.ai/mcp/servers/keemyhas/krita-mcp-animator)
+
+Explore the [Krita MCP Animator listing on Glama](https://glama.ai/mcp/servers/keemyhas/krita-mcp-animator) to:
+
+- Browse all 25 MCP tools, 4 native craft reference resources, and server quality metrics
+- Inspect capabilities online with Glama's [MCP Inspector](https://glama.ai/mcp/inspector) before installing locally
 
 ---
 
