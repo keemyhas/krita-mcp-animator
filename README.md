@@ -21,6 +21,19 @@ A **zero-dependency Node.js MCP (Model Context Protocol) server**, **Qt main-thr
 
 ---
 
+## Why Krita MCP Animator?
+
+| Capability | Typical Krita MCPs | **Krita MCP Animator** |
+| --- | :---: | :---: |
+| Dependencies | Python venv / `pip` / FastMCP | **Zero dependencies** (Node 20+ built-ins) |
+| Install UX | Manual plugin copy + JSON editing | **1-command** `npx ... --setup` (auto-enables Krita plugin) |
+| 2D Animation Timeline | None / basic | **Batch keyframes, eased auto-tweening, onion skin, holds** |
+| Studio Bitmap Sprites | Raw layer import only | **Cached `image` compositing + flood/chroma keying & spill suppression** |
+| Game Dev & Video Export | Manual PNG save | **Sprite sheets + JSON atlas, auto-codec MP4, palette GIF** |
+| Visual QA & Craft | None | **Inline canvas vision, mirror/silhouette QA, 4 MCP Reference Resources** |
+
+---
+
 ## Features
 
 - **Zero external dependencies**: Pure Node.js 20+ MCP stdio server (`server.mjs`) + Krita 5 bundled PyQt5 plugin (`bridge.py`). Instant startup, no Python virtualenvs or `npm install` required.

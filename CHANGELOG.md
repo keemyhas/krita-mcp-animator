@@ -2,6 +2,13 @@
 
 All notable changes to `krita-mcp-animator` are documented here.
 
+## [1.4.1] - 2026-12-15
+
+### Added
+- **Comparison Table ("Why Krita MCP Animator?")** in `README.md`.
+- **1280×640 GitHub Social Preview Banner** (`assets/social-preview.png`) rendered live in Krita.
+- **GitHub Issue Templates** (`.github/ISSUE_TEMPLATE/bug_report.md` and `feature_request.md`).
+
 ## [1.4.0] - 2026-12-15
 
 ### Added
