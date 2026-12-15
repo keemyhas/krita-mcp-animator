@@ -47,7 +47,7 @@ A **zero-dependency Node.js MCP (Model Context Protocol) server**, **Qt main-thr
 
 ---
 
-## Available MCP Tools (25) & Reference Resources (4)
+## Available MCP Tools (29) & Reference Resources (5)
 
 | Category | Tool | Purpose |
 | --- | --- | --- |
@@ -76,12 +76,17 @@ A **zero-dependency Node.js MCP (Model Context Protocol) server**, **Qt main-thr
 | | `krita_timeline_control` | Scrub playhead (`set_frame`), toggle `onion_skin`, `duplicate_frame`, or `remove_keyframe` |
 | | `krita_export_spritesheet` | Stitch animation frames into a PNG sprite sheet (strip/grid) + JSON metadata |
 | | `krita_render_animation` | Render numbered PNG frames + optional MP4 (`libx264`/`libopenh264`/`mpeg4`) & palette-optimized GIF |
+| **Studio Rigging & FX** | `krita_animate_rig` | Hierarchical 2D cutout skeleton, 2-bone IK, **Verlet cloth/cape/hair physics**, volume-preserving squash/stretch, lag follow-through, moving holds, slot swaps, and velocity smears |
+| | `krita_lipsync_audio` | Zero-dependency WAV/script analyzer producing **Preston Blair / Rhubarb 9-viseme (`X, A–H`)** lip-sync cues + direct anime/cartoon mouth rendering with 1-frame lead |
+| | `krita_animate_camera` | Multi-plane 2.5D parallax camera with rack-focus DoF blur, trauma shake, KyoAni atmospheric particles + **ballistic impact debris**, and **sakuga impact frames** |
+| | `krita_apply_style_preset` | 7 studio *Satsuei* presets (`anime_cel`, `ghibli_painterly`, `western_tv_cutout`, `spiderverse_comic`, `noir_ink`, `retro_vhs_90s`, `realistic_lighting`) with bloom, halation, volumetric god-rays, directional 2D rim light & colored line art |
 
 ### Built-in MCP Reference Resources (`resources/list`, `resources/read`)
 - `krita://reference/game-asset-pipeline` — Concept → Block (2× res) → Refine → Polish, 3 lighting essentials, fill/brush setup
 - `krita://reference/layers-masks-filters` — Blending modes, Inherit Alpha clipping, Transparency Masks + Levels, Curves/Cross-Channel "Blend If"
 - `krita://reference/composition-symmetry-tiling` — Grids, guides, snapping, comic panel framing, symmetry/multibrush, wrap-around tiling
 - `krita://reference/animation-and-vectors` — Pose-to-pose 2D animation, onion skinning, transforms (Perspective/Warp/Cage/Liquify), and vectors
+- `krita://reference/studio-animation-rigging` — Cutout bone hierarchy, 2-bone IK, Verlet cloth physics, Preston Blair 9-viseme lip-sync, 2.5D multi-plane parallax, sakuga impact frames & *Satsuei* style presets
 
 ---
 
@@ -187,7 +192,7 @@ node examples/artist-at-desk.mjs
 
 Explore the [Krita MCP Animator listing on Glama](https://glama.ai/mcp/servers/keemyhas/krita-mcp-animator) to:
 
-- Browse all 25 MCP tools, 4 native craft reference resources, and server quality metrics
+- Browse all 29 MCP tools, 5 native craft reference resources, and server quality metrics
 - Inspect capabilities online with Glama's [MCP Inspector](https://glama.ai/mcp/inspector) before installing locally
 
 ---

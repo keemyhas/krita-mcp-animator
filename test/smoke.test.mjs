@@ -8,6 +8,8 @@ const rootDir = path.resolve(__dirname, "..");
 const serverPath = path.join(rootDir, "server.mjs");
 const setupPath = path.join(rootDir, "setup.mjs");
 const bridgePath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "bridge.py");
+const studioRigPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "studio_rig.py");
+const studioCompPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "studio_comp.py");
 
 // 1. Node syntax check + setup dry-run check
 execFileSync(process.execPath, ["--check", serverPath], { stdio: "inherit" });
@@ -20,8 +22,8 @@ console.log("[PASS] server.mjs & setup.mjs syntax + --setup --dry-run valid");
 let pyChecked = false;
 for (const pyBin of ["python3", "python"]) {
   try {
-    execFileSync(pyBin, ["-m", "py_compile", bridgePath], { stdio: "pipe" });
-    console.log(`[PASS] bridge.py syntax valid (${pyBin})`);
+    execFileSync(pyBin, ["-m", "py_compile", bridgePath, studioRigPath, studioCompPath], { stdio: "pipe" });
+    console.log(`[PASS] bridge.py, studio_rig.py & studio_comp.py syntax valid (${pyBin})`);
     pyChecked = true;
     break;
   } catch {
@@ -58,7 +60,7 @@ const requests = [
   { jsonrpc: "2.0", id: 2, method: "ping" },
   { jsonrpc: "2.0", id: 3, method: "tools/list" },
   { jsonrpc: "2.0", id: 4, method: "resources/list" },
-  { jsonrpc: "2.0", id: 5, method: "resources/read", params: { uri: "krita://reference/layers-masks-filters" } },
+  { jsonrpc: "2.0", id: 5, method: "resources/read", params: { uri: "krita://reference/studio-animation-rigging" } },
   { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "krita_health", arguments: {} } },
 ];
 
@@ -80,7 +82,7 @@ assert.equal(responses[0].result.serverInfo.name, "krita-mcp-animator");
 assert.deepEqual(responses[1].result, {});
 
 const tools = responses[2].result.tools;
-assert.equal(tools.length, 25, `Expected 25 MCP tools, got ${tools.length}`);
+assert.equal(tools.length, 29, `Expected 29 MCP tools, got ${tools.length}`);
 
 const expectedTools = [
   "krita_health",
@@ -108,6 +110,10 @@ const expectedTools = [
   "krita_timeline_control",
   "krita_export_spritesheet",
   "krita_render_animation",
+  "krita_animate_rig",
+  "krita_lipsync_audio",
+  "krita_animate_camera",
+  "krita_apply_style_preset",
 ];
 
 const toolNames = new Set(tools.map((t) => t.name));
@@ -116,9 +122,9 @@ for (const expected of expectedTools) {
 }
 
 const resources = responses[3].result.resources;
-assert.equal(resources.length, 4, `Expected 4 MCP resources, got ${resources.length}`);
+assert.equal(resources.length, 5, `Expected 5 MCP resources, got ${resources.length}`);
 const readText = responses[4].result.contents?.[0]?.text || "";
-assert.ok(readText.includes("Inherit Alpha"), "Reference resource content did not load expected markdown");
+assert.ok(readText.includes("Preston Blair"), "Reference resource content did not load expected markdown");
 
 assert.equal(responses[5].result.isError, true, "Unreachable bridge should return graceful isError: true");
 console.log(`[PASS] MCP handshake verified (${tools.length} tools, ${resources.length} resources, graceful error handling OK)`);

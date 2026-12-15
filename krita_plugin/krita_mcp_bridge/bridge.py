@@ -2036,6 +2036,99 @@ def _handle_animation_render(payload):
     )
 
 
+def _studio_get_doc():
+    doc = _get_active_doc()
+    if doc is None:
+        raise RuntimeError("No active document")
+    return doc
+
+
+def _studio_get_or_create_anim_layer(doc, layer_name):
+    layer = _find_layer(doc, layer_name)
+    if layer is None or layer.type() != "paintlayer":
+        layer = doc.createNode(layer_name or "StudioLayer", "paintlayer")
+        doc.rootNode().addChildNode(layer, None)
+    if not layer.animated():
+        layer.enableAnimation()
+    return layer
+
+
+def _studio_draw_frame_image(doc, layer, frame, qimg):
+    app = _get_app()
+    f = int(frame)
+    doc.setActiveNode(layer)
+    doc.setCurrentTime(f)
+    doc.waitForDone()
+    if not layer.hasKeyframeAtTime(f):
+        act = app.action("add_blank_frame")
+        if act is not None:
+            act.trigger()
+            doc.waitForDone()
+    if qimg.format() != QImage.Format_ARGB32:
+        qimg = qimg.convertToFormat(QImage.Format_ARGB32)
+    ptr = qimg.bits()
+    ptr.setsize(qimg.byteCount())
+    layer.setPixelData(bytes(ptr), 0, 0, qimg.width(), qimg.height())
+    doc.refreshProjection()
+    doc.waitForDone()
+
+
+def _studio_layer_to_qimage(doc, layer):
+    w, h = doc.width(), doc.height()
+    img = QImage(w, h, QImage.Format_ARGB32)
+    img.fill(Qt.transparent)
+    try:
+        raw = layer.pixelData(0, 0, w, h)
+        if raw:
+            img = QImage(raw, w, h, w * 4, QImage.Format_ARGB32).copy()
+    except Exception:
+        pass
+    return img
+
+
+def _studio_ctx():
+    return {
+        "get_doc": _studio_get_doc,
+        "get_app": _get_app,
+        "find_layer": _find_layer,
+        "parse_qcolor": parse_qcolor,
+        "ease": _ease,
+        "apply_paint_commands": _apply_paint_commands,
+        "load_cached_image": _load_cached_image,
+        "draw_frame_image": _studio_draw_frame_image,
+        "get_or_create_anim_layer": _studio_get_or_create_anim_layer,
+        "layer_to_qimage": _studio_layer_to_qimage,
+    }
+
+
+def _import_studio_module(mod_name):
+    import importlib
+    try:
+        return importlib.import_module("." + mod_name, package=__package__)
+    except Exception:
+        return importlib.import_module(mod_name)
+
+
+def _handle_animation_rig(payload):
+    mod = _import_studio_module("studio_rig")
+    return mod.animate_rig(_studio_ctx(), payload or {})
+
+
+def _handle_animation_lipsync(payload):
+    mod = _import_studio_module("studio_rig")
+    return mod.lipsync_audio(_studio_ctx(), payload or {})
+
+
+def _handle_animation_camera(payload):
+    mod = _import_studio_module("studio_comp")
+    return mod.animate_camera(_studio_ctx(), payload or {})
+
+
+def _handle_canvas_style_preset(payload):
+    mod = _import_studio_module("studio_comp")
+    return mod.apply_style_preset(_studio_ctx(), payload or {})
+
+
 # ---------------------------------------------------------------------------
 # Endpoint handlers (run on main thread via dispatcher)
 # ---------------------------------------------------------------------------
@@ -2370,6 +2463,14 @@ class Handler(BaseHTTPRequestHandler):
             self._dispatch(_handle_animation_spritesheet, payload)
         elif path == "/animation/render":
             self._dispatch(_handle_animation_render, payload)
+        elif path == "/animation/rig":
+            self._dispatch(_handle_animation_rig, payload)
+        elif path == "/animation/lipsync":
+            self._dispatch(_handle_animation_lipsync, payload)
+        elif path == "/animation/camera":
+            self._dispatch(_handle_animation_camera, payload)
+        elif path == "/canvas/style_preset":
+            self._dispatch(_handle_canvas_style_preset, payload)
         else:
             self._send_json(404, {"ok": False, "error": "Not found: %s" % path})
 

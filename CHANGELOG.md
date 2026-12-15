@@ -2,6 +2,16 @@
 
 All notable changes to `krita-mcp-animator` are documented here.
 
+## [1.4.4] - 2026-12-16
+
+### Added
+- **4 Studio-Level 2D Animation MCP Tools (25 → 29 tools)** powered by modular `studio_rig.py` and `studio_comp.py`:
+  - `krita_animate_rig` — Hierarchical 2D cutout skeleton animator with parent-child pivots, exact **2-bone analytic IK** (eliminating foot-skating), **2D Verlet cloth/cape/hair ribbon physics**, volume-preserving squash & stretch (`sx * sy = 1.0`), follow-through lag frames, moving-hold breathing, hybrid drawing-slot swaps, and automatic velocity smear trails.
+  - `krita_lipsync_audio` — Zero-dependency pure-Python WAV acoustic analyzer (RMS + ZCR + 3-band Goertzel formants) + text alignment generating **Preston Blair / Rhubarb 9-viseme (`X, A–H`)** cue sheets with studio 1-frame audio lead and direct expressive anime/cartoon mouth rendering.
+  - `krita_animate_camera` — Multi-plane 2.5D parallax camera rig with keyframed pan/zoom/rotation, automatic Z-depth rack-focus DoF blur, trauma camera shake, deterministic KyoAni atmospheric particles (`dust`, `petals`, `snow`, `rain`, `sparks`) + **ballistic impact `debris` scatter physics**, and single-frame **sakuga impact flashes** (`bw_flash`, `invert`, `radial_burst`).
+  - `krita_apply_style_preset` — 7 studio *Satsuei* look presets (`anime_cel`, `ghibli_painterly`, `western_tv_cutout`, `spiderverse_comic`, `noir_ink`, `retro_vhs_90s`, `realistic_lighting`) featuring bright-pass bloom, warm 35mm film halation, volumetric god-rays, alpha-extracted **directional 2D rim lighting**, Kyoto Animation colored line art (*Nuru-sen*), shadow halftones, RGB split, vignette, and 35mm film grain.
+- **1 New Native MCP Craft Reference Resource (4 → 5 resources)**: `krita://reference/studio-animation-rigging`.
+
 ## [1.4.3] - 2026-12-15
 
 ### Added

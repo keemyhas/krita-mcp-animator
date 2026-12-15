@@ -8,7 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REFS_DIR = path.join(__dirname, "skills", "krita-mcp-animator", "references");
 const BRIDGE_URL = (process.env.KRITA_BRIDGE_URL || "http://127.0.0.1:5678").replace(/\/+$/, "");
 const PROTOCOL_VERSION = "2024-11-05";
-const SERVER_INFO = { name: "krita-mcp-animator", version: "1.4.3" };
+const SERVER_INFO = { name: "krita-mcp-animator", version: "1.4.4" };
 const FETCH_TIMEOUT_MS = 125_000;
 
 // One-command CLI setup mode: `npx -y github:keemyhas/krita-mcp-animator --setup`
@@ -47,6 +47,13 @@ const RESOURCES = [
     description: "Traditional pose-to-pose animation, onion skinning, timeline navigation, Free/Perspective/Warp/Cage/Liquify transforms, and vector layers.",
     mimeType: "text/markdown",
     file: "animation-and-vectors.md",
+  },
+  {
+    uri: "krita://reference/studio-animation-rigging",
+    name: "Studio 2D Cutout Rigging, Lip-Sync, Parallax & Satsuei Compositing",
+    description: "Parent-child cutout rigs, 2-bone analytic IK, Verlet cloth/hair physics, volume-preserving squash & stretch, Preston Blair/Rhubarb 9-viseme WAV lip-sync, 2.5D multi-plane parallax camera, sakuga impact frames, and 7 studio Satsuei look presets.",
+    mimeType: "text/markdown",
+    file: "studio-animation-rigging.md",
   },
 ];
 
@@ -666,6 +673,141 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "krita_animate_rig",
+    description:
+      "Animate a studio 2D hierarchical cutout skeleton rig on Krita's timeline with parent-child bone pivots, 2-bone analytic IK (no foot-skating), 2D Verlet cloth/cape/hair ribbon physics, volume-preserving squash & stretch (sx*sy=1), secondary motion lag/follow-through, moving-hold breathing, hybrid drawing-slot swaps (blinks, hands, mouths), and automatic velocity smear trails.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        layerName: { type: "string", description: "Target animated paint layer name (default 'Rig_Character')." },
+        startFrame: { type: "integer", minimum: 0, description: "First frame to render (default 0)." },
+        endFrame: { type: "integer", minimum: 0, description: "Last frame to render (default 48)." },
+        step: { type: "integer", minimum: 1, description: "Frame step: 1 = on ones (24fps), 2 = on twos (12fps), 3 = on threes (default 1)." },
+        bones: {
+          type: "array",
+          description: "Hierarchical bone definitions: { id, parent?, pivot:[px,py], offset:[ox,oy], z?, commands?, image?, imageRect?, slots?, defaultSlot?, lagFrames?, springAmp?, breathAmp?, breathPeriod? }.",
+          items: { type: "object" },
+        },
+        ikChains: {
+          type: "array",
+          description: "Optional 2-bone analytic IK chains: { id, upperBone, lowerBone, upperLen, lowerLen, bendDir (1|-1) }.",
+          items: { type: "object" },
+        },
+        clothChains: {
+          type: "array",
+          description: "Optional 2D Verlet physics chains for capes, hair, scarves, ribbons: { id, attachBone, attachOffset:[dx,dy], nodes?, segmentLength?, gravity?, windX?, windY?, windFreq?, damping?, width?, taper?, color?, outlineColor?, outlineWidth?, z? }.",
+          items: { type: "object" },
+        },
+        keyframes: {
+          type: "array",
+          description: "Keyframed poses & IK targets: { frame, easing?, poses: { boneId: { x?, y?, rotate?, scaleX?, scaleY?, squash?, opacity?, slot?, z? } }, ikTargets?: { chainId: [tx, ty] } }.",
+          items: { type: "object" },
+        },
+        smearThreshold: { type: "number", minimum: 0, description: "World pixel speed threshold to auto-paint translucent velocity smear echoes (default 32, 0 disables)." },
+      },
+      required: ["bones"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_lipsync_audio",
+    description:
+      "Zero-dependency WAV audio (or dialogue script) lip-sync analyzer using Preston Blair / Rhubarb 9-viseme shapes (X, A-H) with studio 1-frame audio lead and chatter smoothing. Returns a frame-by-frame viseme cue sheet and optionally paints synced expressive anime/cartoon mouths or custom viseme sprites onto a Krita animated layer.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        wavPath: { type: "string", description: "Absolute path to an uncompressed PCM .wav dialogue file (8/16/24/32-bit mono/stereo)." },
+        script: { type: "string", description: "Optional spoken text to align/guide phoneme-to-viseme shapes (or generate cues without WAV)." },
+        fps: { type: "integer", minimum: 1, description: "Timeline frame rate (default 24)." },
+        startFrame: { type: "integer", minimum: 0, description: "Starting timeline frame (default 0)." },
+        endFrame: { type: "integer", minimum: 0, description: "Optional ending frame override." },
+        leadFrames: { type: "integer", description: "Studio audio lead in frames (default 1: mouth anticipates sound by 1 frame)." },
+        silenceThreshold: { type: "number", minimum: 0, description: "Normalized RMS silence cutoff for 'X' rest shape (default 0.04)." },
+        overrides: { type: "object", description: "Optional frame-to-viseme overrides, e.g. { '12': 'D', '14': 'F' }." },
+        layerName: { type: "string", description: "Optional animated paint layer name to paint synced mouths directly." },
+        mouthPos: { type: "array", items: { type: "number" }, description: "Mouth center [x, y] on canvas when painting directly." },
+        mouthScale: { type: "number", description: "Scale multiplier for painted mouth (default 1.0)." },
+        mouthStyle: { type: "string", enum: ["anime", "cartoon"], description: "Built-in procedural mouth style (default 'anime')." },
+        lipColor: { type: "string", description: "Lip outline hex color (default '#2B1B17')." },
+        insideColor: { type: "string", description: "Mouth interior hex color (default '#7A1F2B')." },
+        tongueColor: { type: "string", description: "Tongue hex color (default '#E06B7D')." },
+        teethColor: { type: "string", description: "Teeth hex color (default '#FFFFFF')." },
+        visemeSprites: { type: "object", description: "Optional map of viseme ('X','A'..'H') to PNG file path or QPainter command array." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_animate_camera",
+    description:
+      "Multi-plane 2.5D parallax camera compositor with keyframed pan/zoom/rotation, automatic rack-focus Depth-of-Field blur by Z-depth, trauma camera shake, deterministic KyoAni atmospheric particles (dust, petals, snow, rain, sparks) + ballistic gravity impact debris bursts, and single-frame sakuga impact flashes (bw_flash, invert, radial_burst).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        outLayer: { type: "string", description: "Output animated composite layer name (default 'Camera_Composite')." },
+        startFrame: { type: "integer", minimum: 0, description: "Start frame (default 0)." },
+        endFrame: { type: "integer", minimum: 0, description: "End frame (default 48)." },
+        step: { type: "integer", minimum: 1, description: "Frame step (default 1)." },
+        planes: {
+          type: "array",
+          description: "Depth-sorted planes: { name, depth (0.2=sky..1.0=hero..1.5=foreground), layerName?, imagePath?, commands?, baseX?, baseY?, opacity? }.",
+          items: { type: "object" },
+        },
+        keyframes: {
+          type: "array",
+          description: "Camera keyframes: { frame, x?, y?, zoom?, rotate?, focusDepth?, blurStrength?, shake?, easing? }.",
+          items: { type: "object" },
+        },
+        particles: {
+          description: "Optional particle emitter object or array of emitters: { type ('dust'|'snow'|'petals'|'sparks'|'rain'|'debris'), count?, color?, secondaryColor?, depth?, speed?, size?, seed?, burstFrame?, origin?:[x,y], gravity?, bounceY?, lifeFrames? }.",
+        },
+        impactFrames: {
+          type: "array",
+          description: "Optional 1-frame sakuga impact hits: { frame, style ('bw_flash'|'invert'|'radial_burst'), intensity? }.",
+          items: { type: "object" },
+        },
+      },
+      required: ["planes"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_apply_style_preset",
+    description:
+      "Apply studio Satsuei compositing and realistic 2D lighting presets (anime_cel, ghibli_painterly, western_tv_cutout, spiderverse_comic, noir_ink, retro_vhs_90s, realistic_lighting) with highlight bloom, warm 35mm film halation, volumetric god-rays, alpha-extracted directional 2D rim lighting, Kyoto Animation colored line art (Nuru-sen), shadow halftones, RGB split, vignette, and film grain.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        preset: {
+          type: "string",
+          enum: [
+            "anime_cel",
+            "ghibli_painterly",
+            "western_tv_cutout",
+            "spiderverse_comic",
+            "noir_ink",
+            "retro_vhs_90s",
+            "realistic_lighting",
+          ],
+          description: "Studio look preset (default 'anime_cel').",
+        },
+        strength: { type: "number", minimum: 0.1, maximum: 2.0, description: "Effect intensity multiplier (default 1.0)." },
+        outLayer: { type: "string", description: "Output FX overlay layer name (default 'Studio_Style_FX')." },
+        startFrame: { type: "integer", minimum: 0, description: "Optional start frame for animated per-frame grading." },
+        endFrame: { type: "integer", minimum: 0, description: "Optional end frame for animated per-frame grading." },
+        step: { type: "integer", minimum: 1, description: "Frame step when animating grading (default 1)." },
+        lightAngle: { type: "number", description: "Key/rim light direction in degrees (default -45)." },
+        rimColor: { type: "string", description: "Optional hex color for directional rim light and volumetric god-rays." },
+        godRays: { type: "boolean", description: "Enable/disable volumetric light shafts." },
+        rimTargetLayer: { type: "string", description: "Optional character layer name to extract directional 2D rim lighting from its alpha silhouette." },
+        lineArtLayer: { type: "string", description: "Optional line-art layer name for Kyoto Animation colored line tinting (Nuru-sen)." },
+        lineTintColor: { type: "string", description: "Hex tint color for lineArtLayer (default '#5A3832')." },
+        lineTintStrength: { type: "number", minimum: 0, maximum: 1, description: "Tint opacity 0..1 for lineArtLayer (default 0.45)." },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 function pickDefined(obj, keys) {
@@ -993,6 +1135,85 @@ async function callTool(name, args) {
         "gifWidth",
       ]);
       const r = await bridgeRequest("POST", "/animation/render", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_animate_rig": {
+      const body = pickDefined(a, [
+        "layerName",
+        "startFrame",
+        "endFrame",
+        "step",
+        "bones",
+        "ikChains",
+        "clothChains",
+        "keyframes",
+        "smearThreshold",
+      ]);
+      const r = await bridgeRequest("POST", "/animation/rig", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_lipsync_audio": {
+      const body = pickDefined(a, [
+        "wavPath",
+        "script",
+        "fps",
+        "startFrame",
+        "endFrame",
+        "leadFrames",
+        "silenceThreshold",
+        "overrides",
+        "layerName",
+        "mouthPos",
+        "mouthScale",
+        "mouthStyle",
+        "lipColor",
+        "insideColor",
+        "tongueColor",
+        "teethColor",
+        "visemeSprites",
+      ]);
+      const r = await bridgeRequest("POST", "/animation/lipsync", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_animate_camera": {
+      const body = pickDefined(a, [
+        "outLayer",
+        "startFrame",
+        "endFrame",
+        "step",
+        "planes",
+        "keyframes",
+        "particles",
+        "impactFrames",
+      ]);
+      const r = await bridgeRequest("POST", "/animation/camera", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_apply_style_preset": {
+      const body = pickDefined(a, [
+        "preset",
+        "strength",
+        "outLayer",
+        "startFrame",
+        "endFrame",
+        "step",
+        "lightAngle",
+        "rimColor",
+        "godRays",
+        "rimTargetLayer",
+        "lineArtLayer",
+        "lineTintColor",
+        "lineTintStrength",
+      ]);
+      const r = await bridgeRequest("POST", "/canvas/style_preset", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(r.data));
     }
