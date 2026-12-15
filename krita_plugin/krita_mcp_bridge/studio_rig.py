@@ -14,6 +14,7 @@ from PyQt5.QtGui import (
     QBrush,
     QColor,
     QImage,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
@@ -219,13 +220,16 @@ def _draw_cloth_ribbon(ctx, painter, nodes, cfg):
     if len(nodes) < 2:
         return
     width = max(2.0, float(cfg.get("width", 22.0)))
-    taper = _clamp(float(cfg.get("taper", 0.25)), 0.05, 1.5)
+    taper = _clamp(float(cfg.get("taper", 0.25)), 0.05, 2.5)
     fill_col = ctx["parse_qcolor"](cfg.get("color", "#334155"))
+    shadow_col = ctx["parse_qcolor"](cfg.get("shadowColor")) if cfg.get("shadowColor") else fill_col.darker(155)
+    hi_col = fill_col.lighter(118)
     out_col = ctx["parse_qcolor"](cfg.get("outlineColor", "#0F172A"))
     out_w = float(cfg.get("outlineWidth", 2.0))
 
     left_pts = []
     right_pts = []
+    mid_pts = []
     n = len(nodes)
     for i, (x, y) in enumerate(nodes):
         if i == 0:
@@ -237,13 +241,57 @@ def _draw_cloth_ribbon(ctx, painter, nodes, cfg):
         mag = math.hypot(tx, ty) or 1.0
         nx, ny = -ty / mag, tx / mag
         t = i / float(max(1, n - 1))
-        half_w = 0.5 * width * _lerp(1.0, taper, t)
+        # Natural cloth flare curve (starts narrow at shoulder clasp, flares organically)
+        flare = _lerp(0.65, taper, math.pow(t, 0.78))
+        half_w = 0.5 * width * flare
         left_pts.append(QPointF(x + nx * half_w, y + ny * half_w))
         right_pts.append(QPointF(x - nx * half_w, y - ny * half_w))
+        mid_pts.append(QPointF(x, y))
 
-    poly = QPolygonF(left_pts + list(reversed(right_pts)))
+    # Smooth quadratic-bezier cloth silhouette with soft scalloped trailing hem
+    path = QPainterPath()
+    path.moveTo(left_pts[0])
+    for i in range(1, n - 1):
+        mx = 0.5 * (left_pts[i].x() + left_pts[i + 1].x())
+        my = 0.5 * (left_pts[i].y() + left_pts[i + 1].y())
+        path.quadTo(left_pts[i], QPointF(mx, my))
+    path.lineTo(left_pts[-1])
+
+    # Curved trailing hem with subtle 2-wave flutter scallop
+    tail_dir_x = nodes[-1][0] - nodes[-2][0]
+    tail_dir_y = nodes[-1][1] - nodes[-2][1]
+    tmag = math.hypot(tail_dir_x, tail_dir_y) or 1.0
+    ux, uy = tail_dir_x / tmag, tail_dir_y / tmag
+    hem_c1 = QPointF(
+        _lerp(left_pts[-1].x(), right_pts[-1].x(), 0.28) + ux * (width * 0.14),
+        _lerp(left_pts[-1].y(), right_pts[-1].y(), 0.28) + uy * (width * 0.14),
+    )
+    hem_mid = QPointF(
+        0.5 * (left_pts[-1].x() + right_pts[-1].x()) - ux * (width * 0.08),
+        0.5 * (left_pts[-1].y() + right_pts[-1].y()) - uy * (width * 0.08),
+    )
+    hem_c2 = QPointF(
+        _lerp(left_pts[-1].x(), right_pts[-1].x(), 0.72) + ux * (width * 0.16),
+        _lerp(left_pts[-1].y(), right_pts[-1].y(), 0.72) + uy * (width * 0.16),
+    )
+    path.quadTo(hem_c1, hem_mid)
+    path.quadTo(hem_c2, right_pts[-1])
+
+    for i in range(n - 2, 0, -1):
+        mx = 0.5 * (right_pts[i].x() + right_pts[i - 1].x())
+        my = 0.5 * (right_pts[i].y() + right_pts[i - 1].y())
+        path.quadTo(right_pts[i], QPointF(mx, my))
+    path.lineTo(right_pts[0])
+    path.closeSubpath()
+
+    # Directional cel-shaded gradient across the cloth (shoulder highlight -> deep shadowed hem)
+    grad = QLinearGradient(left_pts[0], right_pts[-1])
+    grad.setColorAt(0.0, hi_col)
+    grad.setColorAt(0.45, fill_col)
+    grad.setColorAt(1.0, shadow_col)
+
     painter.save()
-    painter.setBrush(QBrush(fill_col))
+    painter.setBrush(QBrush(grad))
     if out_w > 0:
         pen = QPen(out_col, out_w)
         pen.setJoinStyle(Qt.RoundJoin)
@@ -251,7 +299,29 @@ def _draw_cloth_ribbon(ctx, painter, nodes, cfg):
         painter.setPen(pen)
     else:
         painter.setPen(Qt.NoPen)
-    painter.drawPolygon(poly)
+    painter.drawPath(path)
+
+    # Subtle internal cel-shaded fabric fold crease lines along cloth flow
+    if n >= 4:
+        fold_col = QColor(shadow_col.red(), shadow_col.green(), shadow_col.blue(), 145)
+        fpen = QPen(fold_col, max(1.5, out_w * 0.75))
+        fpen.setCapStyle(Qt.RoundCap)
+        painter.setPen(fpen)
+        painter.setBrush(Qt.NoBrush)
+        for frac in (0.32, 0.68):
+            fp = QPainterPath()
+            p0 = QPointF(
+                _lerp(left_pts[1].x(), right_pts[1].x(), frac),
+                _lerp(left_pts[1].y(), right_pts[1].y(), frac),
+            )
+            fp.moveTo(p0)
+            for i in range(2, n):
+                pi = QPointF(
+                    _lerp(left_pts[i].x(), right_pts[i].x(), frac),
+                    _lerp(left_pts[i].y(), right_pts[i].y(), frac),
+                )
+                fp.lineTo(pi)
+            painter.drawPath(fp)
     painter.restore()
 
 

@@ -426,26 +426,51 @@ def _build_rim_light(src_img, angle_deg, rim_qcolor, shift_px=5.0, blur_r=4.0):
 
 
 def _draw_god_rays(painter, w, h, angle_deg, ray_color, strength=1.0):
-    """Paint soft additive volumetric light shafts across the canvas."""
-    painter.save()
-    painter.setCompositionMode(QPainter.CompositionMode_Plus)
+    """Paint silky, soft-edged volumetric light shafts using blurred feathered beams."""
+    ray_img = QImage(w, h, QImage.Format_ARGB32)
+    ray_img.fill(Qt.transparent)
+    rp = QPainter(ray_img)
+    rp.setRenderHint(QPainter.Antialiasing, True)
     rad = math.radians(angle_deg)
-    ox = w * (0.15 if math.cos(rad) >= 0 else 0.85)
-    oy = -h * 0.15
-    painter.translate(ox, oy)
-    painter.rotate(angle_deg + 45.0)
-    span = math.hypot(w, h) * 1.4
-    for idx, (offset_x, width, alpha_mul) in enumerate((
-        (-160, 140, 0.16), (40, 210, 0.22), (280, 120, 0.14), (470, 180, 0.18)
-    )):
-        grad = QLinearGradient(0, 0, 0, span)
-        a0 = int(_clamp(255 * alpha_mul * strength, 0, 200))
-        grad.setColorAt(0.0, QColor(ray_color.red(), ray_color.green(), ray_color.blue(), a0))
-        grad.setColorAt(0.7, QColor(ray_color.red(), ray_color.green(), ray_color.blue(), int(a0 * 0.35)))
-        grad.setColorAt(1.0, QColor(ray_color.red(), ray_color.green(), ray_color.blue(), 0))
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QBrush(grad))
-        painter.drawRect(QRectF(offset_x, 0, width, span))
+    ox = w * (0.18 if math.cos(rad) >= 0 else 0.82)
+    oy = -h * 0.2
+    rp.translate(ox, oy)
+    rp.rotate(angle_deg + 45.0)
+    span = math.hypot(w, h) * 1.45
+    rp.setPen(Qt.NoPen)
+    for offset_x, width, alpha_mul in (
+        (-220, 190, 0.14), (20, 260, 0.20), (310, 170, 0.12), (520, 220, 0.15)
+    ):
+        # Soft horizontal bell-curve alpha so edges are silky, never hard stripes
+        hgrad = QLinearGradient(offset_x, 0, offset_x + width, 0)
+        a_peak = int(_clamp(255 * alpha_mul * strength, 0, 165))
+        r, g, b = ray_color.red(), ray_color.green(), ray_color.blue()
+        hgrad.setColorAt(0.0, QColor(r, g, b, 0))
+        hgrad.setColorAt(0.35, QColor(r, g, b, int(a_peak * 0.7)))
+        hgrad.setColorAt(0.5, QColor(r, g, b, a_peak))
+        hgrad.setColorAt(0.65, QColor(r, g, b, int(a_peak * 0.7)))
+        hgrad.setColorAt(1.0, QColor(r, g, b, 0))
+        rp.setBrush(QBrush(hgrad))
+        rp.drawRect(QRectF(offset_x, 0, width, span))
+    rp.end()
+    # Vertical fade-out mask toward bottom of canvas + soft optical blur
+    fade = QImage(w, h, QImage.Format_ARGB32)
+    fade.fill(Qt.transparent)
+    fp = QPainter(fade)
+    vgrad = QLinearGradient(0, 0, 0, h)
+    vgrad.setColorAt(0.0, QColor(255, 255, 255, 255))
+    vgrad.setColorAt(0.65, QColor(255, 255, 255, 110))
+    vgrad.setColorAt(1.0, QColor(255, 255, 255, 0))
+    fp.fillRect(0, 0, w, h, QBrush(vgrad))
+    fp.end()
+    mp = QPainter(ray_img)
+    mp.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+    mp.drawImage(0, 0, fade)
+    mp.end()
+    soft = _fast_blur(ray_img, 14.0)
+    painter.save()
+    painter.setCompositionMode(QPainter.CompositionMode_Screen)
+    painter.drawImage(0, 0, soft)
     painter.restore()
 
 

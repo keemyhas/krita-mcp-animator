@@ -2,6 +2,12 @@
 
 All notable changes to `krita-mcp-animator` are documented here.
 
+## [1.4.5] - 2026-12-16
+
+### Improved
+- **Volumetric God-Rays (`studio_comp.py`):** Upgraded to smooth bell-curve feathered horizontal alpha + vertical distance fade + optical blur so light shafts look silky and atmospheric instead of hard-edged bars.
+- **2D Verlet Cloth / Cape Renderer (`studio_rig.py`):** Upgraded from flat polygons to smooth quadratic-bezier cloth silhouettes with directional cel-shaded gradient lighting, scalloped trailing hem, and internal fabric fold crease lines.
+
 ## [1.4.4] - 2026-12-16
 
 ### Added
