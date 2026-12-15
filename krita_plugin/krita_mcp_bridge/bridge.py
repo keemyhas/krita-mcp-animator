@@ -24,6 +24,7 @@ from PyQt5.QtCore import QTimer, Qt, QByteArray
 from PyQt5.QtGui import (
     QImage,
     QPainter,
+    QPainterPath,
     QColor,
     QPen,
     QBrush,
@@ -45,7 +46,7 @@ import PyQt5.QtWidgets as QtWidgets
 
 HOST = "127.0.0.1"
 PORT = 5678
-MAIN_THREAD_TIMEOUT = 30.0
+MAIN_THREAD_TIMEOUT = 120.0
 TIMER_INTERVAL_MS = 20
 
 
@@ -610,6 +611,79 @@ def _apply_paint_commands(painter, commands):
             painter.setPen(pen)
             painter.setBrush(Qt.NoBrush)
             painter.drawPolyline(poly)
+        elif ctype == "path":
+            path = QPainterPath()
+            for op in cmd.get("ops", []):
+                if not op:
+                    continue
+                code = str(op[0]).upper()
+                if code == "M" and len(op) >= 3:
+                    path.moveTo(float(op[1]), float(op[2]))
+                elif code == "L" and len(op) >= 3:
+                    path.lineTo(float(op[1]), float(op[2]))
+                elif code == "Q" and len(op) >= 5:
+                    path.quadTo(float(op[1]), float(op[2]), float(op[3]), float(op[4]))
+                elif code == "C" and len(op) >= 7:
+                    path.cubicTo(
+                        float(op[1]), float(op[2]),
+                        float(op[3]), float(op[4]),
+                        float(op[5]), float(op[6]),
+                    )
+                elif code == "Z":
+                    path.closeSubpath()
+            fill = cmd.get("fill")
+            stroke = cmd.get("stroke")
+            strokeWidth = float(cmd.get("strokeWidth", 2))
+            cap = cmd.get("cap", "round")
+            if fill is not None:
+                painter.setBrush(QBrush(parse_qcolor(fill)))
+            else:
+                painter.setBrush(Qt.NoBrush)
+            if stroke is not None:
+                pen = QPen(parse_qcolor(stroke))
+                pen.setWidthF(strokeWidth)
+                if cap == "round":
+                    pen.setCapStyle(Qt.RoundCap)
+                    pen.setJoinStyle(Qt.RoundJoin)
+                elif cap == "square":
+                    pen.setCapStyle(Qt.SquareCap)
+                    pen.setJoinStyle(Qt.MiterJoin)
+                else:
+                    pen.setCapStyle(Qt.FlatCap)
+                    pen.setJoinStyle(Qt.MiterJoin)
+                painter.setPen(pen)
+            else:
+                painter.setPen(Qt.NoPen)
+            painter.drawPath(path)
+        elif ctype == "save":
+            painter.save()
+        elif ctype == "restore":
+            painter.restore()
+        elif ctype == "translate":
+            painter.translate(float(cmd.get("dx", 0)), float(cmd.get("dy", 0)))
+        elif ctype == "rotate":
+            deg = float(cmd.get("degrees", 0))
+            cx = cmd.get("cx")
+            cy = cmd.get("cy")
+            if cx is not None and cy is not None:
+                painter.translate(float(cx), float(cy))
+                painter.rotate(deg)
+                painter.translate(-float(cx), -float(cy))
+            else:
+                painter.rotate(deg)
+        elif ctype == "scale":
+            sx = float(cmd.get("sx", 1))
+            sy = float(cmd.get("sy", sx))
+            cx = cmd.get("cx")
+            cy = cmd.get("cy")
+            if cx is not None and cy is not None:
+                painter.translate(float(cx), float(cy))
+                painter.scale(sx, sy)
+                painter.translate(-float(cx), -float(cy))
+            else:
+                painter.scale(sx, sy)
+        elif ctype == "opacity":
+            painter.setOpacity(max(0.0, min(1.0, float(cmd.get("value", 1.0)))))
         elif ctype == "text":
             x = float(cmd.get("x", 0))
             y = float(cmd.get("y", 0))
@@ -800,7 +874,138 @@ def _animation_draw_frame(layerName, frame, clear, commands):
     return {"ok": True, "layer": layer.name(), "frame": f, "width": w, "height": h}
 
 
-def _animation_render(outDir, prefix, startFrame, endFrame, exportMp4):
+def _animation_draw_frames_batch(layerName, frames):
+    drawn = []
+    for item in (frames or []):
+        res = _animation_draw_frame(
+            item.get("layerName", layerName),
+            item.get("frame", 0),
+            item.get("clear", True),
+            item.get("commands", []),
+        )
+        drawn.append(res["frame"])
+    return {"ok": True, "layer": layerName, "framesDrawn": drawn, "count": len(drawn)}
+
+
+def _animation_timeline(action, frame, layerName, enabled):
+    app = _get_app()
+    doc = _get_active_doc()
+    if doc is None:
+        raise RuntimeError("No active document")
+
+    if action == "set_frame":
+        if frame is None:
+            raise RuntimeError("Missing 'frame' for set_frame")
+        doc.setCurrentTime(int(frame))
+        doc.refreshProjection()
+        doc.waitForDone()
+        return {"ok": True, "action": action, "currentFrame": doc.currentTime()}
+
+    layer = _find_layer(doc, layerName) if layerName else doc.activeNode()
+    if layer is None:
+        raise RuntimeError("Layer not found: %s" % layerName)
+    doc.setActiveNode(layer)
+
+    if action == "onion_skin":
+        if not layer.animated():
+            layer.enableAnimation()
+        flag = True if enabled is None else bool(enabled)
+        layer.setOnionSkinEnabled(flag)
+        doc.refreshProjection()
+        doc.waitForDone()
+        return {"ok": True, "action": action, "layer": layer.name(), "onionSkinEnabled": flag}
+
+    if action == "duplicate_frame":
+        if frame is not None:
+            doc.setCurrentTime(int(frame))
+            doc.waitForDone()
+        act = app.action("add_duplicate_frame")
+        if act is None:
+            raise RuntimeError("Krita action 'add_duplicate_frame' not available")
+        act.trigger()
+        doc.refreshProjection()
+        doc.waitForDone()
+        return {"ok": True, "action": action, "layer": layer.name(), "frame": doc.currentTime()}
+
+    if action == "remove_keyframe":
+        if frame is not None:
+            doc.setCurrentTime(int(frame))
+            doc.waitForDone()
+        act = app.action("remove_frames")
+        if act is None:
+            raise RuntimeError("Krita action 'remove_frames' not available")
+        act.trigger()
+        doc.refreshProjection()
+        doc.waitForDone()
+        return {"ok": True, "action": action, "layer": layer.name(), "frame": doc.currentTime()}
+
+    raise RuntimeError("Unknown timeline action: %s" % action)
+
+
+def _animation_export_spritesheet(outPath, columns, startFrame, endFrame, frameWidth, frameHeight, metaJsonPath):
+    doc = _get_active_doc()
+    if doc is None:
+        raise RuntimeError("No active document")
+    sf = doc.fullClipRangeStartTime() if startFrame is None else int(startFrame)
+    ef = doc.fullClipRangeEndTime() if endFrame is None else int(endFrame)
+    count = max(0, ef - sf + 1)
+    if count == 0:
+        raise RuntimeError("Empty frame range: %d..%d" % (sf, ef))
+
+    w = doc.width()
+    h = doc.height()
+    fw = int(frameWidth) if frameWidth else w
+    fh = int(frameHeight) if frameHeight else h
+    cols = max(1, int(columns)) if columns else count
+    rows = (count + cols - 1) // cols
+
+    sheet = QImage(cols * fw, rows * fh, QImage.Format_ARGB32)
+    sheet.fill(Qt.transparent)
+    painter = QPainter(sheet)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+    frames_meta = []
+    try:
+        for idx, f in enumerate(range(sf, ef + 1)):
+            doc.setCurrentTime(f)
+            doc.refreshProjection()
+            doc.waitForDone()
+            proj = doc.projection(0, 0, w, h)
+            if fw != w or fh != h:
+                proj = proj.scaled(fw, fh, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            col = idx % cols
+            row = idx // cols
+            x = col * fw
+            y = row * fh
+            painter.drawImage(x, y, proj)
+            frames_meta.append({"frame": f, "index": idx, "x": x, "y": y, "w": fw, "h": fh})
+    finally:
+        painter.end()
+
+    os.makedirs(os.path.dirname(os.path.abspath(outPath)), exist_ok=True)
+    sheet.save(outPath, "PNG")
+
+    meta = {
+        "image": os.path.basename(outPath),
+        "sheetWidth": sheet.width(),
+        "sheetHeight": sheet.height(),
+        "frameWidth": fw,
+        "frameHeight": fh,
+        "columns": cols,
+        "rows": rows,
+        "fps": doc.framesPerSecond() or 24,
+        "frameCount": count,
+        "frames": frames_meta,
+    }
+    if metaJsonPath:
+        os.makedirs(os.path.dirname(os.path.abspath(metaJsonPath)), exist_ok=True)
+        with open(metaJsonPath, "w", encoding="utf-8") as fh_out:
+            json.dump(meta, fh_out, indent=2)
+
+    return {"ok": True, "outPath": outPath, "metaJsonPath": metaJsonPath, **meta}
+
+
+def _animation_render(outDir, prefix, startFrame, endFrame, exportMp4, exportGif=None, gifWidth=None):
     doc = _get_active_doc()
     if doc is None:
         raise RuntimeError("No active document")
@@ -860,6 +1065,39 @@ def _animation_render(outDir, prefix, startFrame, endFrame, exportMp4):
                 break
         mp4_error = last_err
 
+    gif_result = None
+    gif_error = None
+    if exportGif:
+        pattern = os.path.join(outDir, "%s%%04d.png" % prefix)
+        os.makedirs(os.path.dirname(os.path.abspath(exportGif)), exist_ok=True)
+        scale_filter = ("scale=%d:-1:flags=lanczos," % int(gifWidth)) if gifWidth else ""
+        vf = "fps=%d,%ssplit[s0][s1];[s0]palettegen[p];[s1][p]paletteuse" % (fps, scale_filter)
+        try:
+            proc = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-framerate",
+                    str(fps),
+                    "-start_number",
+                    str(sf),
+                    "-i",
+                    pattern,
+                    "-vf",
+                    vf,
+                    exportGif,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if proc.returncode == 0:
+                gif_result = exportGif
+            else:
+                gif_error = (proc.stderr or proc.stdout or "")[-400:]
+        except Exception as exc:
+            gif_error = str(exc)
+
     return {
         "ok": True,
         "outDir": outDir,
@@ -871,6 +1109,8 @@ def _animation_render(outDir, prefix, startFrame, endFrame, exportMp4):
         "lastFrame": written[-1] if written else None,
         "mp4Path": mp4_result,
         "mp4Error": mp4_error,
+        "gifPath": gif_result,
+        "gifError": gif_error,
     }
 
 
@@ -892,6 +1132,40 @@ def _handle_animation_draw_frame(payload):
     )
 
 
+def _handle_animation_draw_frames_batch(payload):
+    return _animation_draw_frames_batch(
+        payload.get("layerName", "AnimLayer"),
+        payload.get("frames", []),
+    )
+
+
+def _handle_animation_timeline(payload):
+    action = payload.get("action")
+    if not action:
+        raise RuntimeError("Missing 'action'")
+    return _animation_timeline(
+        action,
+        payload.get("frame"),
+        payload.get("layerName"),
+        payload.get("enabled"),
+    )
+
+
+def _handle_animation_spritesheet(payload):
+    outPath = payload.get("outPath")
+    if not outPath:
+        raise RuntimeError("Missing 'outPath'")
+    return _animation_export_spritesheet(
+        outPath,
+        payload.get("columns"),
+        payload.get("startFrame"),
+        payload.get("endFrame"),
+        payload.get("frameWidth"),
+        payload.get("frameHeight"),
+        payload.get("metaJsonPath"),
+    )
+
+
 def _handle_animation_render(payload):
     outDir = payload.get("outDir")
     if not outDir:
@@ -902,6 +1176,8 @@ def _handle_animation_render(payload):
         payload.get("startFrame"),
         payload.get("endFrame"),
         payload.get("exportMp4"),
+        payload.get("exportGif"),
+        payload.get("gifWidth"),
     )
 
 
@@ -1131,6 +1407,12 @@ class Handler(BaseHTTPRequestHandler):
             self._dispatch(_handle_animation_setup, payload)
         elif path == "/animation/draw_frame":
             self._dispatch(_handle_animation_draw_frame, payload)
+        elif path == "/animation/draw_frames_batch":
+            self._dispatch(_handle_animation_draw_frames_batch, payload)
+        elif path == "/animation/timeline":
+            self._dispatch(_handle_animation_timeline, payload)
+        elif path == "/animation/spritesheet":
+            self._dispatch(_handle_animation_spritesheet, payload)
         elif path == "/animation/render":
             self._dispatch(_handle_animation_render, payload)
         else:

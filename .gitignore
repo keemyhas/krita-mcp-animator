@@ -3,5 +3,10 @@ __pycache__/
 demo_frames/
 demo_preview.png
 demo_anim.mp4
+artist_frames/
+artist_working_on_krita.mp4
+artist_working_on_krita.gif
+examples/out/
+test-out/
 .DS_Store
 Thumbs.db

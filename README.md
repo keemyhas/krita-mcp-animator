@@ -1,42 +1,53 @@
-# Krita Scene & Animation MCP Server
+# Krita MCP Animator
 
-A **zero-dependency Node.js MCP (Model Context Protocol) server** paired with a **Qt main-thread-safe Krita 5 Python bridge plugin** for AI-driven 2D scene illustration, SVG/raster painting, layer compositing, inline canvas vision feedback, and **frame-by-frame 2D animation + MP4 rendering**.
+[![CI](https://github.com/keemyhas/krita-mcp-animator/actions/workflows/ci.yml/badge.svg)](https://github.com/keemyhas/krita-mcp-animator/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
 
-![Krita MCP Animator Live Demo](./assets/demo.gif)
+A **zero-dependency Node.js MCP (Model Context Protocol) server**, **Qt main-thread-safe Krita 5 Python bridge plugin**, and **Agent Skill** for AI-driven 2D scene illustration, Bezier/SVG/raster painting, layer compositing, inline canvas vision feedback, **frame-by-frame 2D animation**, **game sprite sheets**, and **GIF/MP4 rendering**.
 
-*16-frame 2D animation drawn and rendered live in Krita 5.3.1 via `krita_create_document`, `krita_draw_raster`, `krita_setup_animation`, `krita_draw_frame`, and `krita_render_animation`.*
+| Character Animation (24 frames, 12 fps) | Motion Graphics Loop (16 frames, 12 fps) |
+| :---: | :---: |
+| ![Artist Working on Krita](./assets/artist-demo.gif) | ![Twilight Orb Animation](./assets/demo.gif) |
+
+*Both animations were drawn, visually inspected, and rendered live in Krita 5.3.1 using `krita-mcp-animator`.*
 
 ---
 
 ## Features
 
 - **Zero external dependencies**: Pure Node.js 20+ MCP stdio server (`server.mjs`) + Krita 5 bundled PyQt5 plugin (`bridge.py`). Instant startup, no Python virtualenvs or `npm install` required.
-- **Qt Main-Thread Safe**: HTTP requests on `127.0.0.1:5678` are marshalled safely onto Qt's GUI thread via a thread-safe queue + `QTimer` pump (prevents Krita crashes).
-- **Accurate Color Handling**: Uses `QImage.Format_ARGB32` (little-endian BGRA) matching Krita `U8` RGBA pixel buffers so colors never swap channels.
-- **Inline Canvas Vision (`krita_capture_canvas`)**: Returns an MCP image block directly to multimodal AI agents so they can inspect artwork and iterate visually.
-- **Full 2D Frame-by-Frame Animation**: Configure FPS/timeline ranges, create independent keyframes, paint frames with anti-aliased `QPainter` primitives, and export numbered PNG sequences or MP4 video (via `ffmpeg`).
+- **Qt Main-Thread Safe**: HTTP requests on `127.0.0.1:5678` are marshalled safely onto Qt's GUI thread via a queue + `QTimer` pump.
+- **Accurate Color Handling**: Uses `QImage.Format_ARGB32` (little-endian BGRA) matching Krita `U8` RGBA pixel buffers so Red/Blue channels never swap.
+- **Rich Vector & Raster Drawing Engine**: Editable SVG vector layers (`krita_draw_svg`) plus anti-aliased `QPainter` commands including **cubic/quadratic Bezier paths (`M/L/Q/C/Z`)**, **transform & opacity stacks (`save/restore/translate/rotate/scale/opacity`)**, gradients, shapes, and typography.
+- **Inline Canvas Vision (`krita_capture_canvas`)**: Returns an MCP image block directly to multimodal AI agents so they can visually QA frames before batch rendering.
+- **Full 2D Animation Pipeline**: Single-frame and **10× faster batch keyframe drawing** (`krita_draw_frames_batch`), playhead/onion-skin/hold-frame timeline controls, transparent **PNG sprite sheets + JSON atlases** (Godot/Unity/Phaser/Three.js/CSS `steps()`), and **native GIF + MP4 export** with automatic `ffmpeg` codec fallback.
+- **Bundled Agent Skill**: Drop-in [`skills/krita-mcp-animator/SKILL.md`](./skills/krita-mcp-animator/SKILL.md) playbook for Antigravity, Claude Code, Cursor, and OpenCode.
 
 ---
 
-## Available MCP Tools (15)
+## Available MCP Tools (18)
 
-| Tool | Purpose |
-| --- | --- |
-| `krita_health` | Check Krita version, bridge status, and active document |
-| `krita_get_scene` | Inspect document dimensions and recursive layer tree |
-| `krita_create_document` | Create a new canvas with custom size, DPI, color model, and background |
-| `krita_open_document` | Open an existing `.kra`, `.png`, or `.psd` document |
-| `krita_export_scene` | Export flattened `.png`/`.jpg`/`.psd` or save layered `.kra` |
-| `krita_capture_canvas` | Capture a scaled PNG preview and return it inline as an MCP image |
-| `krita_manage_layer` | Create (`paintlayer`, `vectorlayer`, `grouplayer`), update, delete, or activate layers (blend modes, opacity, visibility) |
-| `krita_import_image` | Import external PNG/JPG assets (e.g. Blender renders, photos, textures) as positioned layers |
-| `krita_draw_svg` | Inject crisp, editable SVG markup onto vector layers |
-| `krita_draw_raster` | Draw anti-aliased fills, linear/radial gradients, rects, ellipses, polygons, polylines, and text via `QPainter` |
-| `krita_apply_filter` | Apply Krita filters (`gaussian blur`, `hsvadjustment`, `levels`, `sharpen`, etc.) to any layer |
-| `krita_execute_python` | Run custom Krita Python scripts with `Krita`, `app`, `doc`, `QtCore`, `QtGui`, `QtWidgets` pre-bound |
-| `krita_setup_animation` | Configure FPS, start/end frame range, and enable animation on paint layers |
-| `krita_draw_frame` | Jump to frame `N`, create an independent blank keyframe, and paint frame commands |
-| `krita_render_animation` | Render timeline frames as numbered PNGs and optionally encode an MP4 via `ffmpeg` |
+| Category | Tool | Purpose |
+| --- | --- | --- |
+| **Scene & Vision** | `krita_health` | Check Krita version, bridge status, and active document |
+| | `krita_get_scene` | Inspect document dimensions and recursive layer tree |
+| | `krita_create_document` | Create a new canvas with custom size, DPI, color model, and background |
+| | `krita_open_document` | Open an existing `.kra`, `.png`, or `.psd` document |
+| | `krita_export_scene` | Export flattened `.png`/`.jpg`/`.psd` or save layered `.kra` |
+| | `krita_capture_canvas` | Capture a scaled PNG preview and return it inline as an MCP image |
+| **Layers & FX** | `krita_manage_layer` | Create (`paintlayer`, `vectorlayer`, `grouplayer`), update, delete, or activate layers |
+| | `krita_import_image` | Import external PNG/JPG assets (e.g. Blender renders, textures) as positioned layers |
+| | `krita_apply_filter` | Apply Krita filters (`gaussian blur`, `hsvadjustment`, `levels`, `sharpen`, etc.) |
+| **Drawing** | `krita_draw_svg` | Inject crisp, editable SVG markup onto vector layers |
+| | `krita_draw_raster` | Draw anti-aliased fills, gradients, shapes, Bezier `path`, text, and transforms |
+| | `krita_execute_python` | Run custom Krita Python scripts (`Krita`, `app`, `doc`, `QtCore`, `QtGui`, `QtWidgets`) |
+| **2D Animation** | `krita_setup_animation` | Configure FPS, clip start/end range, and enable animation on paint layers |
+| | `krita_draw_frame` | Create/select keyframe `N` and paint anti-aliased `QPainter` commands |
+| | `krita_draw_frames_batch` | Draw multiple keyframes in one round-trip (up to 10× faster loops) |
+| | `krita_timeline_control` | Scrub playhead (`set_frame`), toggle `onion_skin`, `duplicate_frame`, or `remove_keyframe` |
+| | `krita_export_spritesheet` | Stitch animation frames into a PNG sprite sheet (strip/grid) + JSON metadata |
+| | `krita_render_animation` | Render numbered PNG frames + optional MP4 (`libx264`/`libopenh264`/`mpeg4`) & palette-optimized GIF |
 
 ---
 
@@ -63,8 +74,7 @@ curl http://127.0.0.1:5678/health
 
 ### 2. Register the MCP Server
 
-Add to your MCP client config (**Antigravity** `mcp_config.json`, **Claude Desktop**, **Cursor**, etc.):
-
+**Antigravity / Claude Desktop / Cursor (`mcp_config.json`):**
 ```json
 {
   "mcpServers": {
@@ -89,13 +99,32 @@ Add to your MCP client config (**Antigravity** `mcp_config.json`, **Claude Deskt
 }
 ```
 
-*(Optional: override the bridge URL via the `KRITA_BRIDGE_URL` environment variable; defaults to `http://127.0.0.1:5678`.)*
+*(Override the bridge URL via `KRITA_BRIDGE_URL`; defaults to `http://127.0.0.1:5678`.)*
+
+### 3. (Optional) Install the Bundled Agent Skill
+
+Copy [`skills/krita-mcp-animator`](./skills/krita-mcp-animator) into your agent's skills folder (e.g. `~/.gemini/config/skills/`, `~/.claude/skills/`, or `.agents/skills/`) so your AI agent automatically follows 2D animation principles, layer staging, and visual QA loops.
+
+---
+
+## Examples & Tests
+
+Run the automated syntax + MCP JSON-RPC smoke test:
+```bash
+npm test
+```
+
+Try the live runnable examples (with Krita running and bridge enabled):
+```bash
+node examples/sunset-orb.mjs
+node examples/artist-at-desk.mjs
+```
 
 ---
 
 ## Security Note
 
-- The Krita bridge binds strictly to **`127.0.0.1`** (localhost only) and does not expose itself to the network.
+- The Krita bridge binds strictly to **`127.0.0.1`** (localhost only).
 - `krita_execute_python` executes arbitrary Python inside your local Krita session; only connect trusted local MCP clients.
 
 ---

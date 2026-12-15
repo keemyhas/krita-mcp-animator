@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { spawn, execFileSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, "..");
+const serverPath = path.join(rootDir, "server.mjs");
+const bridgePath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "bridge.py");
+
+// 1. Node syntax check
+execFileSync(process.execPath, ["--check", serverPath], { stdio: "inherit" });
+console.log("[PASS] server.mjs syntax valid");
+
+// 2. Python syntax check (if python3 or python is available)
+let pyChecked = false;
+for (const pyBin of ["python3", "python"]) {
+  try {
+    execFileSync(pyBin, ["-m", "py_compile", bridgePath], { stdio: "pipe" });
+    console.log(`[PASS] bridge.py syntax valid (${pyBin})`);
+    pyChecked = true;
+    break;
+  } catch {
+    // try next
+  }
+}
+if (!pyChecked) {
+  console.log("[SKIP] python not found on PATH for py_compile check");
+}
+
+// 3. Live MCP JSON-RPC stdio handshake & tool schema check
+const proc = spawn(process.execPath, [serverPath], {
+  stdio: ["pipe", "pipe", "pipe"],
+  env: { ...process.env, KRITA_BRIDGE_URL: "http://127.0.0.1:59999" },
+});
+
+let stdoutBuf = "";
+proc.stdout.on("data", (chunk) => {
+  stdoutBuf += chunk.toString("utf8");
+});
+
+const requests = [
+  {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2024-11-05",
+      capabilities: {},
+      clientInfo: { name: "smoke-test", version: "1.0.0" },
+    },
+  },
+  { jsonrpc: "2.0", method: "notifications/initialized" },
+  { jsonrpc: "2.0", id: 2, method: "ping" },
+  { jsonrpc: "2.0", id: 3, method: "tools/list" },
+  { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "krita_health", arguments: {} } },
+];
+
+for (const req of requests) {
+  proc.stdin.write(JSON.stringify(req) + "\n");
+}
+
+await new Promise((resolve) => setTimeout(resolve, 1500));
+proc.kill();
+
+const responses = stdoutBuf
+  .trim()
+  .split(/\r?\n/)
+  .filter(Boolean)
+  .map((line) => JSON.parse(line));
+
+assert.equal(responses.length, 4, `Expected 4 JSON-RPC responses, got ${responses.length}`);
+assert.equal(responses[0].result.serverInfo.name, "krita-mcp-animator");
+assert.deepEqual(responses[1].result, {});
+
+const tools = responses[2].result.tools;
+assert.equal(tools.length, 18, `Expected 18 MCP tools, got ${tools.length}`);
+
+const expectedTools = [
+  "krita_health",
+  "krita_get_scene",
+  "krita_create_document",
+  "krita_open_document",
+  "krita_export_scene",
+  "krita_capture_canvas",
+  "krita_manage_layer",
+  "krita_import_image",
+  "krita_draw_svg",
+  "krita_draw_raster",
+  "krita_apply_filter",
+  "krita_execute_python",
+  "krita_setup_animation",
+  "krita_draw_frame",
+  "krita_draw_frames_batch",
+  "krita_timeline_control",
+  "krita_export_spritesheet",
+  "krita_render_animation",
+];
+
+const toolNames = new Set(tools.map((t) => t.name));
+for (const expected of expectedTools) {
+  assert.ok(toolNames.has(expected), `Missing MCP tool: ${expected}`);
+}
+
+assert.equal(responses[3].result.isError, true, "Unreachable bridge should return graceful isError: true");
+console.log(`[PASS] MCP handshake verified (${tools.length} tools, graceful error handling OK)`);

@@ -1,9 +1,10 @@
+#!/usr/bin/env node
 import process from "node:process";
 
 const BRIDGE_URL = (process.env.KRITA_BRIDGE_URL || "http://127.0.0.1:5678").replace(/\/+$/, "");
 const PROTOCOL_VERSION = "2024-11-05";
-const SERVER_INFO = { name: "krita-mcp", version: "1.0.0" };
-const FETCH_TIMEOUT_MS = 35_000;
+const SERVER_INFO = { name: "krita-mcp-animator", version: "1.1.0" };
+const FETCH_TIMEOUT_MS = 125_000;
 
 function log(...args) {
   try {
@@ -16,8 +17,8 @@ function log(...args) {
 function unreachableMessage() {
   return (
     `Krita MCP bridge is not reachable at ${BRIDGE_URL}. ` +
-    `Please launch Krita (\`C:\\Program Files\\Krita (x64)\\bin\\krita.exe\`) and ensure the ` +
-    `'Krita MCP Bridge' plugin is enabled under Settings -> Configure Krita -> Python Plugin Manager.`
+    `Please launch Krita and ensure the 'Krita MCP Bridge' plugin is enabled under ` +
+    `Settings -> Configure Krita -> Python Plugin Manager (then restart Krita).`
   );
 }
 
@@ -259,7 +260,7 @@ const TOOLS = [
   {
     name: "krita_draw_raster",
     description:
-      "Draw raster primitives (lines, rectangles, ellipses, polygons, points, fills) onto a paint layer using a list of drawing commands.",
+      "Draw anti-aliased raster primitives onto a paint layer via QPainter commands: fill, linear_gradient, radial_gradient, rect, ellipse, polygon, polyline, path (Bezier M/L/Q/C/Z), text, and transform stack (save, restore, translate, rotate, scale, opacity).",
     inputSchema: {
       type: "object",
       properties: {
@@ -268,7 +269,7 @@ const TOOLS = [
         commands: {
           type: "array",
           description:
-            "List of drawing commands. Each command is an object with a 'type' (e.g. 'line', 'rect', 'ellipse', 'polygon', 'point', 'fill') plus geometry and style fields such as x, y, x1, y1, x2, y2, width, height, points, color, strokeWidth, fill.",
+            "Ordered QPainter commands (fill, linear_gradient, radial_gradient, rect, ellipse, polygon, polyline, path, text, save, restore, translate, rotate, scale, opacity).",
           items: { type: "object", additionalProperties: true },
         },
       },
@@ -330,7 +331,7 @@ const TOOLS = [
   {
     name: "krita_draw_frame",
     description:
-      "Create/select a keyframe at a specific frame number on an animated paint layer and draw anti-aliased raster primitives (fill, linear_gradient, radial_gradient, rect, ellipse, polygon, polyline, text).",
+      "Create/select a keyframe at a specific frame number on an animated paint layer and draw anti-aliased QPainter commands (supports fill, gradients, shapes, Bezier path, text, and save/restore/translate/rotate/scale/opacity).",
     inputSchema: {
       type: "object",
       properties: {
@@ -348,9 +349,76 @@ const TOOLS = [
     },
   },
   {
+    name: "krita_draw_frames_batch",
+    description:
+      "Draw multiple animated keyframes in a single round-trip (up to 10x faster than calling krita_draw_frame per frame). Ideal for rendering full 12/24/48-frame loops.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        layerName: { type: "string", description: "Default target animated paint layer name." },
+        frames: {
+          type: "array",
+          description: "Array of { frame, clear?, layerName?, commands } objects.",
+          items: {
+            type: "object",
+            properties: {
+              frame: { type: "integer", minimum: 0 },
+              clear: { type: "boolean" },
+              layerName: { type: "string" },
+              commands: { type: "array", items: { type: "object", additionalProperties: true } },
+            },
+            required: ["frame", "commands"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["layerName", "frames"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_timeline_control",
+    description:
+      "Control Krita's 2D animation timeline: jump playhead (set_frame), toggle onion skin on a layer (onion_skin), duplicate/hold a frame (duplicate_frame), or remove a keyframe (remove_keyframe).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["set_frame", "onion_skin", "duplicate_frame", "remove_keyframe"],
+          description: "Timeline action to execute.",
+        },
+        frame: { type: "integer", minimum: 0, description: "Target frame number (required for set_frame, optional for duplicate/remove)." },
+        layerName: { type: "string", description: "Target layer name (optional; defaults to active layer)." },
+        enabled: { type: "boolean", description: "Boolean toggle for onion_skin action (default true)." },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_export_spritesheet",
+    description:
+      "Stitch rendered animation frames into a transparent PNG sprite sheet (strip or grid) with optional JSON atlas metadata for Godot, Unity, Phaser, Three.js, or CSS steps().",
+    inputSchema: {
+      type: "object",
+      properties: {
+        outPath: { type: "string", description: "Absolute output path for the PNG sprite sheet." },
+        columns: { type: "integer", minimum: 1, description: "Frames per row (defaults to single horizontal strip)." },
+        startFrame: { type: "integer", minimum: 0, description: "Optional start frame override." },
+        endFrame: { type: "integer", minimum: 0, description: "Optional end frame override." },
+        frameWidth: { type: "integer", minimum: 1, description: "Optional resized width per frame tile." },
+        frameHeight: { type: "integer", minimum: 1, description: "Optional resized height per frame tile." },
+        metaJsonPath: { type: "string", description: "Optional output path for JSON sprite atlas metadata." },
+      },
+      required: ["outPath"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "krita_render_animation",
     description:
-      "Render the animation timeline to a numbered PNG frame sequence in outDir, and optionally encode an H.264 MP4 video if exportMp4 path is provided and ffmpeg is installed.",
+      "Render the animation timeline to a numbered PNG frame sequence in outDir, and optionally encode an MP4 (auto-fallback libx264/libopenh264/mpeg4) and/or a high-quality palette-optimized looping GIF via ffmpeg.",
     inputSchema: {
       type: "object",
       properties: {
@@ -359,6 +427,8 @@ const TOOLS = [
         startFrame: { type: "integer", minimum: 0, description: "Optional start frame override." },
         endFrame: { type: "integer", minimum: 0, description: "Optional end frame override." },
         exportMp4: { type: "string", description: "Optional output .mp4 file path (uses ffmpeg if available)." },
+        exportGif: { type: "string", description: "Optional output .gif file path (palettegen/paletteuse via ffmpeg)." },
+        gifWidth: { type: "integer", minimum: 64, description: "Optional width in pixels for the exported GIF (preserves aspect ratio)." },
       },
       required: ["outDir"],
       additionalProperties: false,
@@ -506,8 +576,45 @@ async function callTool(name, args) {
       return okResult(stringifyResult(r.data));
     }
 
+    case "krita_draw_frames_batch": {
+      const body = pickDefined(a, ["layerName", "frames"]);
+      const r = await bridgeRequest("POST", "/animation/draw_frames_batch", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_timeline_control": {
+      const body = pickDefined(a, ["action", "frame", "layerName", "enabled"]);
+      const r = await bridgeRequest("POST", "/animation/timeline", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_export_spritesheet": {
+      const body = pickDefined(a, [
+        "outPath",
+        "columns",
+        "startFrame",
+        "endFrame",
+        "frameWidth",
+        "frameHeight",
+        "metaJsonPath",
+      ]);
+      const r = await bridgeRequest("POST", "/animation/spritesheet", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
     case "krita_render_animation": {
-      const body = pickDefined(a, ["outDir", "prefix", "startFrame", "endFrame", "exportMp4"]);
+      const body = pickDefined(a, [
+        "outDir",
+        "prefix",
+        "startFrame",
+        "endFrame",
+        "exportMp4",
+        "exportGif",
+        "gifWidth",
+      ]);
       const r = await bridgeRequest("POST", "/animation/render", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(r.data));
