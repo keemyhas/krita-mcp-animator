@@ -16,7 +16,13 @@ Use this skill whenever you need to:
 
 ---
 
-## PART A: Stroke-for-Stroke Reference Style Copying in Krita
+## PART A: 1:1 Reference-to-Krita Style Copying
+
+### 0. Given vs. Generated Reference Intake (Mandatory)
+Whenever you are **given a reference image** OR **asked to generate a reference** (via `image-generator`) for a character, prop, or environment:
+- **If given a reference:** Save it immediately to `assets/characters/<name>/reference.<ext>` (or `assets/environments/<name>/reference.<ext>`).
+- **If asked to generate a reference:** Prompt `image-generator` for a **flat solid neutral backdrop, zero floor shadows, non-overlapping turnaround panels, and a relaxed open A-pose (`20°–30°` arm clearance, open fingers)** so 1:1 decomposition and limb separation succeed cleanly on pass 1. Save the generated image as `assets/characters/<name>/reference.<ext>` (or `assets/environments/<name>/reference.<ext>`).
+- **Trace 1:1 into Krita before animating:** Never animate a raw flat reference image directly—always decompose it into editable Krita layers (`krita_trace_reference_layers`) + articulated `parts/*.png` (or Z-depth `planes/*.png` for environments) inside the local Krita asset folder first.
 
 ### 1. 2-Path Reference-Locked Workflow (1:1 Fidelity)
 Never eyeball `(x, y)` coordinates from memory — guessing inevitably drifts into generic overly-cartoonized proportions. Follow the **2-Path Contract**:
@@ -73,9 +79,10 @@ Draw **10 crisp horizontal guide lines** across the entire `3200px` width from t
 - **Neutral Relaxed A-Pose:** Arms angled slightly away from the torso (`~20°–30°`) with hands open/relaxed so armpits, sleeves, and side torso details remain 100% visible for rigging and limb separation.
 - **Explicit Asymmetry Callouts:** If the character has an asymmetrical badge, scar, holster, or hairstyle, verify anatomical **Left vs. Right** stays consistent across Front → 3/4 → Side → Back (never accidentally mirrored!).
 - **Margin Color Palette Bar:** Place flat HEX swatch blocks (`Base`, `Shadow`, `Skin`, `Hair`, `Accent`) in the top-left margin so every downstream scene samples identical colors.
-- **Hybrid Generation + Krita Cleanup Workflow:**
-  - *Option 1 (Pure Krita Paint):* Paint all 4 views directly onto Krita layers (`01_Silhouette_Flats` → `04_Stroke_Linework`) aligned to `00_Proportion_Guides` using `krita_draw_raster` Bezier `path` strokes.
-  - *Option 2 (Reference-Locked Hybrid + Krita Overpaint):* Generate a clean 4-view turnaround sheet on pure `#FFFFFF` via `image-generator` locked to the reference style, import into Krita aligned to `00_Proportion_Guides`, verify proportions with `krita_capture_canvas` + `krita_check_silhouette`, and overpaint any off-model strokes directly in Krita.
+- **1:1 Reference-Locked Trace + Rigging Workflow (Default):**
+  - *Given or Generated Reference Views (Path A):* Run `krita_trace_reference_layers` (`01_Base_Flats`, `02_Shading_Multiply`, `03_Highlights_Screen`, `04_Ink_Exact`) aligned to `00_Proportion_Guides`, then verify zoomed `face`/`hands` crops with `krita_compare_reference` (`inkEdgeF1 >= 0.90`).
+  - *Synthesized Missing Views (Path B, e.g., 180° Back):* Paint `tapered_path` + multi-pass shading locked to the Front View's `krita_analyze_reference` `widthProfile` and sampled palette.
+  - *Pure Krita Original (No Reference):* Paint all 4 views directly onto Krita layers aligned to `00_Proportion_Guides` using `tapered_path` Bezier strokes.
 
 ### 4. Standard Local Asset Folder & Animation Handoff
 Save every raw-drawn character and environment directly into the project's local asset folders before building scenes:

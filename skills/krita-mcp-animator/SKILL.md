@@ -3,13 +3,13 @@ name: krita-mcp-animator
 description: >-
   Create layered 2D illustrations, game sprites, stylized scenes, frame-by-frame
   animations, sakuga action & elemental FX, GIFs, MP4 videos, and sprite sheets in Krita using the
-  krita-mcp-animator MCP server (37 typed tools + 8 MCP references). Use when asked to
+  krita-mcp-animator MCP server (40 typed tools + 8 MCP references). Use when asked to
   draw, paint, composite, style-match, or animate 2D scenes directly in Krita.
 ---
 
 # Krita MCP Animator — Agent Playbook
 
-Use this playbook whenever driving Krita via the `krita-mcp-animator` MCP server (`37` default typed tools + `8` `krita://reference/*` MCP Resources).
+Use this playbook whenever driving Krita via the `krita-mcp-animator` MCP server (`40` default typed tools + `8` `krita://reference/*` MCP Resources).
 
 ## 0. Safety-First Editing & Recovery Workflow (Default)
 - **Checkpoints first**: Before any major batch edit or experiment, save a named versioned `.kra` snapshot via **`krita_checkpoint` (`action: "save", label: "..."`)**. Destructive/structural ops (`delete`, `merge_down`, `reorder`, `transform`, `filter`, `remove_keyframe`, batch/tween/rig/camera) also auto-checkpoint into the centralized user checkpoint folder (`%LOCALAPPDATA%/krita-mcp/checkpoints/`).
@@ -28,6 +28,18 @@ Unless the user specifies otherwise, every 2D animation project uses this strict
 2. **`assets/environments/<name>/`** — Draw environments **raw locally in Krita** split into depth-sorted Z-planes (`01_Sky`, `02_Far_Midground`, `03_Ground`, `04_Foreground_Props`). Save master `.kra` + plate PNGs here.
 3. **`scenes/`** — Assemble characters + environments into animated `.kra` scene files (`scenes/scene_01.kra`, ...), animating **limb-by-limb** (2-bone IK, Verlet cloth, frame-by-frame limb edits & kinetic smears — never sliding a single stiff A-pose cutout).
 4. **`Output/`** — Export final rendered & audio-mastered `.mp4` video outputs here.
+
+### Mandatory Reference-to-1:1-Krita Rule (Given or Generated References)
+Whenever you are **given a reference image** OR **asked to generate a reference** (via `image-generator`):
+- **For Characters & Props (`assets/characters/<name>/`):**
+  1. Save the input or generated image immediately as `assets/characters/<name>/reference.<ext>`. (If generating via `image-generator`, enforce a flat solid neutral backdrop, non-overlapping views, zero floor shadows, and a relaxed open A-pose so limbs and fingers separate cleanly.)
+  2. **Trace 1:1 into Krita** via `krita_trace_reference_layers` (`01_Base_Flats`, `02_Shading_Multiply`, `03_Highlights_Screen`, `04_Ink_Exact`; pass `emitVectorPaths: true` only when redrawing limbs) — never animate a raw flat reference image directly.
+  3. Synthesize any missing turnaround views (e.g., 180° Back View) via `krita_analyze_reference` + `tapered_path` locked to the same 10-line horizontal proportion grid.
+  4. Verify 1:1 likeness with zoomed `krita_compare_reference` (`subRegions` for `face` and `hands`, `inkEdgeF1 >= 0.90`).
+  5. Save `<name>_turnaround.kra`, build `<name>_rig_parts.kra` (with occluded torso under-fill and rounded joint overlap caps), and extract transparent `parts/*.png` before animating in `scenes/`.
+- **For Environments (`assets/environments/<name>/`):**
+  1. Save the input or generated environment reference as `assets/environments/<name>/reference.<ext>`.
+  2. Trace/decompose into overscanned Z-depth layers (`01_Sky`, `02_Far_Midground`, `03_Ground`, `04_Foreground_Props`) inside `assets/environments/<name>/<name>_env.kra`, verify with `krita_compare_reference`, and export `planes/*.png` for `krita_animate_camera`.
 
 ## 2. 4-Stage Production Pipeline (Concept → Block → Refine → Polish)
 1. **Concept**: Define subject, silhouette hook, focal element, and 2–3 dominant base colors.
@@ -57,11 +69,10 @@ Unless the user specifies otherwise, every 2D animation project uses this strict
   4. Layer 24 fps elemental FX with **`krita_animate_sakuga_fx`** (`lava_wave`, `water_whip`, `combustion_ring`, `fireball_barrage`, `speed_lines`).
   5. Composite with **`krita_animate_camera`** (multi-plane parallax, rack-focus DoF, trauma `shake`, ballistic `debris`/`sparks`, and 1-frame `impactFrames`) + **`krita_apply_style_preset`** (elemental rim light, bloom, 35mm halation).
   6. **Sequential MCP Discipline:** Run Krita mutating tool calls sequentially (never in parallel) to avoid Qt tab-switching, and chunk long renders into 40–48 frame windows if running synchronously.
-- **High-Realism / Reference-Locked Anime Hybrid Workflow** (recommended whenever matching a detailed character sheet or painterly environment!):
-  1. Generate or provide a high-res painted **environment plate** (plus separate foreground/mirror mask) and style-locked **character key-pose plates** on a clean light/chroma backdrop.
-  2. Run **`krita_extract_sprite`** on each pose (uses border flood-fill keying + edge feathering + auto-trim — keeps white eyes, teeth, and shirts 100% opaque while removing exterior backdrop cleanly).
-  3. Animate using the cached **`{ type: "image", path, x, y, w, h, flipX, tint }`** command inside `krita_draw_frames_batch` / `krita_tween_frames` (full camera pan/zoom, squash-and-stretch, pose swaps, crossfades, Inherit Alpha mirror clipping, and hand-drawn Krita FX smears/sparkles on top).
-  4. Unify character + background with **`krita_composite_grade`** (atmospheric light wash, Depth-of-Field Gaussian blur on background, subtle film grain, and vignette).
+- **High-Realism / Reference-Locked Workflow** (whenever matching a detailed character sheet or painted environment):
+  1. Follow **Section 1.5's Mandatory Reference-to-1:1-Krita Rule**: save `reference.<ext>` in `assets/characters/<name>/` or `assets/environments/<name>/`, decompose 1:1 into Krita via `krita_trace_reference_layers`, verify zoomed `krita_compare_reference` (`inkEdgeF1 >= 0.90`), and extract articulated `parts/*.png` / `planes/*.png` (using `krita_extract_sprite` where needed for backdrop-free trim).
+  2. Animate limb-by-limb in `scenes/scene_XX.kra` using `krita_animate_rig` (`ikChains`, `clothChains`, `slots`) or frame-by-frame limb edits in `krita_draw_frames_batch` / `krita_tween_frames`, plus hand-drawn Krita FX smears.
+  3. Unify character + background with **`krita_composite_grade`** (atmospheric light wash, Depth-of-Field Gaussian blur on background, subtle film grain, and vignette).
 
 ## 5. Pose-to-Pose 2D Animation Discipline
 - Plan **Key Poses (extremes)** that tell the story alone → **Breakdowns** (spacing & easing) → **In-betweens**. Pass order: **Rough → Ink → Color**.

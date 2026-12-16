@@ -77,6 +77,13 @@ For every high-energy gesture or combat beat, direct the exact 4-phase rhythm:
 
 ---
 
+## 4.5 Pre-Scene 1:1 Krita Asset Gate (Mandatory Before `scenes/`)
+Before creating or animating any `scenes/scene_XX.kra` file:
+1. Ensure every cast character (`assets/characters/<name>/`) and environment (`assets/environments/<name>/`) has been saved locally.
+2. If any character or environment uses a **user-provided reference** or **generated reference (`image-generator`)**, verify it has been **traced 1:1 into Krita** (`krita_trace_reference_layers` for characters/props; Z-depth plane decomposition `01_Sky`..`04_Foreground_Props` for environments), verified via zoomed `krita_compare_reference` (`inkEdgeF1 >= 0.90`), and exported as `.kra` + `parts/*.png` / `planes/*.png` inside the Krita asset folder.
+
+---
+
 ## 5. Director's Shot Manifest Template (Handoff to `krita-mcp-animator`)
 
 Before building any `.kra` file, produce a Shot Manifest table like this:

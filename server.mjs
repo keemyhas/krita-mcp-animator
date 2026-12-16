@@ -73,7 +73,7 @@ const RESOURCES = [
   {
     uri: "krita://reference/style-painter-turnarounds",
     name: "Stroke-for-Stroke Style Painting & Multi-Angle Character Turnarounds",
-    description: "Reference Style DNA extraction, native Krita layered stroke-for-stroke painting (Bezier paths, Inherit Alpha shading/rim, Nuru-sen line tinting), and 4-view character body turnaround sheets (Front, 3/4 Angular, Side, Back) with 10-line horizontal proportion grids and RGBA sprite extraction.",
+    description: "Mandatory Reference-to-1:1-Krita decomposition (krita_trace_reference_layers for given or generated references, zoomed krita_compare_reference with inkEdgeF1 >= 0.90), tapered calligraphic ink (tapered_path), and 4-view character body turnaround sheets (Front, 3/4 Angular, Side, Back) with 10-line horizontal proportion grids and articulated RGBA parts extraction.",
     mimeType: "text/markdown",
     file: "style-painter-turnarounds.md",
   },
