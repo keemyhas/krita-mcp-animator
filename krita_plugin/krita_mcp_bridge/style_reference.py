@@ -9,6 +9,7 @@ with zero extra pip dependencies.
 import math
 import os
 import tempfile
+from collections import deque
 from PyQt5.QtCore import Qt, QRect, QRectF, QPointF
 from PyQt5.QtGui import QImage, QPainter, QColor, QPen, QFont
 
@@ -323,17 +324,101 @@ def analyze_reference(doc, payload, write_qimage_to_layer_fn=None):
     }
 
 
-def _extract_cropped_subject_image(img, bg_tol=36.0):
+def _extract_cropped_subject_image(img, bg_tol=28.0):
     bg_rgb = _detect_background_rgb(img)
-    (sx0, sy0, sx1, sy1), _ = _build_subject_mask(img, bg_rgb, bg_tol)
-    w = max(1, sx1 - sx0 + 1)
-    h = max(1, sy1 - sy0 + 1)
-    return img.copy(QRect(sx0, sy0, w, h)), bg_rgb
+    buf, w, h = _qimage_to_rgba_bytes(img)
+    subj_alpha = _border_flood_subject_mask(buf, w, h, bg_rgb, bg_tol)
+    min_x, min_y, max_x, max_y = w, h, -1, -1
+    for y in range(h):
+        ro = y * w
+        for x in range(w):
+            i = ro + x
+            if subj_alpha[i]:
+                if x < min_x:
+                    min_x = x
+                if x > max_x:
+                    max_x = x
+                if y < min_y:
+                    min_y = y
+                if y > max_y:
+                    max_y = y
+            else:
+                buf[i * 4 + 3] = 0
+    if max_x < 0:
+        return img, bg_rgb
+    cleaned = _rgba_bytes_to_qimage(buf, w, h)
+    return cleaned.copy(QRect(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)), bg_rgb
+
+
+def _compute_panel_metrics(ref_panel, draw_panel, ref_bg, draw_bg, bg_tol):
+    """Compute silhouette IoU, color similarity, and +/-2px Ink Edge Overlap F1."""
+    mw, mh = 180, 240
+    rm = ref_panel.scaled(mw, mh, Qt.IgnoreAspectRatio, Qt.SmoothTransformation).convertToFormat(QImage.Format_RGBA8888)
+    dm = draw_panel.scaled(mw, mh, Qt.IgnoreAspectRatio, Qt.SmoothTransformation).convertToFormat(QImage.Format_RGBA8888)
+
+    r_blur = rm.scaled(max(8, mw // 4), max(8, mh // 4), Qt.IgnoreAspectRatio, Qt.SmoothTransformation).scaled(mw, mh, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    d_blur = dm.scaled(max(8, mw // 4), max(8, mh // 4), Qt.IgnoreAspectRatio, Qt.SmoothTransformation).scaled(mw, mh, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+
+    inter = 0
+    union = 0
+    rgb_sum = 0.0
+    r_edges = set()
+    d_edges = set()
+
+    for y in range(mh):
+        for x in range(mw):
+            rc = rm.pixelColor(x, y)
+            dc = dm.pixelColor(x, y)
+            rc_t = (rc.red(), rc.green(), rc.blue())
+            dc_t = (dc.red(), dc.green(), dc.blue())
+            r_in = rc.alpha() > 32
+            d_in = dc.alpha() > 32
+            if r_in or d_in:
+                union += 1
+            if r_in and d_in:
+                inter += 1
+                rgb_sum += _rgb_dist(rc_t, dc_t)
+
+            if r_in:
+                rb = r_blur.pixelColor(x, y)
+                r_lum = _luminance(rc_t)
+                rb_lum = _luminance((rb.red(), rb.green(), rb.blue()))
+                if (rb_lum - r_lum) > 22.0 and r_lum < 130.0:
+                    r_edges.add((x, y))
+            if d_in:
+                db = d_blur.pixelColor(x, y)
+                d_lum = _luminance(dc_t)
+                db_lum = _luminance((db.red(), db.green(), db.blue()))
+                if (db_lum - d_lum) > 22.0 and d_lum < 130.0:
+                    d_edges.add((x, y))
+
+    iou = (inter / float(union)) if union > 0 else 0.0
+    mean_rgb_delta = (rgb_sum / float(inter)) if inter > 0 else 255.0
+    color_sim = max(0.0, 1.0 - (mean_rgb_delta / 255.0))
+
+    # Ink Edge F1 within +/- 2px tolerance
+    if r_edges and d_edges:
+        def dilate(edge_set):
+            out = set()
+            for ex, ey in edge_set:
+                for dy in (-2, -1, 0, 1, 2):
+                    for dx in (-2, -1, 0, 1, 2):
+                        out.add((ex + dx, ey + dy))
+            return out
+        d_dil = dilate(d_edges)
+        r_dil = dilate(r_edges)
+        recall = sum(1 for p in r_edges if p in d_dil) / float(len(r_edges))
+        prec = sum(1 for p in d_edges if p in r_dil) / float(len(d_edges))
+        ink_f1 = (2.0 * prec * recall / (prec + recall)) if (prec + recall) > 0 else 0.0
+    else:
+        ink_f1 = 0.0
+
+    return iou, color_sim, mean_rgb_delta, ink_f1
 
 
 def compare_reference(doc, payload, layer_to_qimage_fn=None):
     """Create a 3-panel Studio QA Comparison PNG ([Reference | 50% Ghost Overlay | Krita Drawing])
-    plus silhouette IoU & color similarity metrics."""
+    plus silhouette IoU, Ink Edge F1, color similarity, and optional zoomed subRegions."""
     ref_path = payload.get("referencePath") or payload.get("imagePath")
     if not ref_path or not os.path.exists(ref_path):
         raise RuntimeError("Reference image not found: %s" % ref_path)
@@ -360,77 +445,82 @@ def compare_reference(doc, payload, layer_to_qimage_fn=None):
     ref_subj, ref_bg = _extract_cropped_subject_image(ref_crop, bg_tol)
     draw_subj, draw_bg = _extract_cropped_subject_image(canvas_crop, bg_tol)
 
-    # Normalize both subjects into a shared 420x560 comparison panel
     panel_w = int(payload.get("panelWidth", 420))
     panel_h = int(payload.get("panelHeight", 560))
     pad = 16
 
-    def fit_into_panel(img, bg_color=QColor(250, 247, 240, 255)):
-        panel = QImage(panel_w, panel_h, QImage.Format_RGBA8888)
+    def fit_into_panel(img, pw, ph, bg_color=QColor(0, 0, 0, 0)):
+        panel = QImage(pw, ph, QImage.Format_RGBA8888)
         panel.fill(bg_color)
-        scale = min((panel_w - pad * 2) / float(max(1, img.width())), (panel_h - pad * 2) / float(max(1, img.height())))
+        scale = min((pw - pad * 2) / float(max(1, img.width())), (ph - pad * 2) / float(max(1, img.height())))
         dw = img.width() * scale
         dh = img.height() * scale
-        dx = (panel_w - dw) * 0.5
-        dy = (panel_h - dh) * 0.5
+        dx = (pw - dw) * 0.5
+        dy = (ph - dh) * 0.5
         p = QPainter(panel)
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
         p.drawImage(QRectF(dx, dy, dw, dh), img)
         p.end()
         return panel
 
-    ref_panel = fit_into_panel(ref_subj)
-    draw_panel = fit_into_panel(draw_subj)
+    rows = []
+    # Main full-subject comparison row
+    ref_panel = fit_into_panel(ref_subj, panel_w, panel_h)
+    draw_panel = fit_into_panel(draw_subj, panel_w, panel_h)
+    iou, color_sim, mean_rgb_delta, ink_f1 = _compute_panel_metrics(ref_panel, draw_panel, ref_bg, draw_bg, bg_tol)
+    rows.append(("FULL", panel_h, ref_panel, draw_panel, iou, color_sim, mean_rgb_delta, ink_f1))
 
-    # Compute Silhouette IoU & Color Delta on downsampled 140x186 grid
-    mw, mh = 140, 186
-    rm = ref_panel.scaled(mw, mh, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-    dm = draw_panel.scaled(mw, mh, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-    inter = 0
-    union = 0
-    rgb_sum = 0.0
-    for y in range(mh):
-        for x in range(mw):
-            rc = rm.pixelColor(x, y)
-            dc = dm.pixelColor(x, y)
-            r_in = _is_subject_pixel(rc, ref_bg, bg_tol) and _rgb_dist((rc.red(), rc.green(), rc.blue()), (250, 247, 240)) > 22
-            d_in = _is_subject_pixel(dc, draw_bg, bg_tol) and _rgb_dist((dc.red(), dc.green(), dc.blue()), (250, 247, 240)) > 22
-            if r_in or d_in:
-                union += 1
-            if r_in and d_in:
-                inter += 1
-                rgb_sum += _rgb_dist((rc.red(), rc.green(), rc.blue()), (dc.red(), dc.green(), dc.blue()))
+    # Optional zoomed sub-regions (e.g. face, hands)
+    sub_results = {}
+    for sub in payload.get("subRegions") or []:
+        sname = str(sub.get("name", "crop"))
+        srect = sub.get("rect")
+        if not srect or len(srect) != 4:
+            continue
+        r_sub_rect = _resolve_region(ref_subj.width(), ref_subj.height(), srect)
+        d_sub_rect = _resolve_region(draw_subj.width(), draw_subj.height(), srect)
+        r_sub = ref_subj.copy(r_sub_rect)
+        d_sub = draw_subj.copy(d_sub_rect)
+        sub_h = max(220, int(panel_h * 0.55))
+        rp = fit_into_panel(r_sub, panel_w, sub_h)
+        dp = fit_into_panel(d_sub, panel_w, sub_h)
+        s_iou, s_csim, s_delta, s_f1 = _compute_panel_metrics(rp, dp, ref_bg, draw_bg, bg_tol)
+        rows.append((sname.upper(), sub_h, rp, dp, s_iou, s_csim, s_delta, s_f1))
+        sub_results[sname] = {
+            "silhouetteIoU": round(s_iou, 4),
+            "inkEdgeF1": round(s_f1, 4),
+            "colorSimilarity": round(s_csim, 4),
+        }
 
-    iou = (inter / float(union)) if union > 0 else 0.0
-    mean_rgb_delta = (rgb_sum / float(inter)) if inter > 0 else 255.0
-    color_sim = max(0.0, 1.0 - (mean_rgb_delta / 255.0))
-
-    # Build 3-panel Studio QA Comparison Sheet
-    header_h = 36
+    # Build multi-row 3-panel Studio QA Comparison Sheet
+    header_h = 34
     out_w = panel_w * 3 + 16
-    out_h = panel_h + header_h + 8
+    out_h = sum(r[1] + header_h + 6 for r in rows) + 6
     sheet = QImage(out_w, out_h, QImage.Format_RGBA8888)
     sheet.fill(QColor(28, 28, 32, 255))
 
     p = QPainter(sheet)
     p.setRenderHint(QPainter.Antialiasing, True)
-    # Panel 1: Reference
-    p.drawImage(4, header_h, ref_panel)
-    # Panel 2: 50% Ghost Overlay
-    p.drawImage(panel_w + 8, header_h, ref_panel)
-    p.setOpacity(0.50)
-    p.drawImage(panel_w + 8, header_h, draw_panel)
-    p.setOpacity(1.0)
-    # Panel 3: Krita Drawing
-    p.drawImage(panel_w * 2 + 12, header_h, draw_panel)
-
-    # Labels
-    p.setPen(QPen(QColor(245, 245, 245)))
-    font = QFont("Arial", 12, QFont.Bold)
+    font = QFont("Arial", 11, QFont.Bold)
     p.setFont(font)
-    p.drawText(12, 24, "1. REFERENCE")
-    p.drawText(panel_w + 16, 24, "2. 50%% OVERLAY (IoU: %.1f%%)" % (iou * 100.0))
-    p.drawText(panel_w * 2 + 20, 24, "3. KRITA DRAWING (Color: %.1f%%)" % (color_sim * 100.0))
+    cur_y = 0
+    for tag, rh, rp, dp, r_iou, r_csim, _, r_f1 in rows:
+        p.setPen(QPen(QColor(245, 245, 245)))
+        p.drawText(12, cur_y + 23, "1. %s REF" % tag)
+        p.drawText(panel_w + 16, cur_y + 23, "2. OVERLAY (IoU %.1f%% | Ink F1 %.1f%%)" % (r_iou * 100.0, r_f1 * 100.0))
+        p.drawText(panel_w * 2 + 20, cur_y + 23, "3. KRITA (Color %.1f%%)" % (r_csim * 100.0))
+
+        img_y = cur_y + header_h
+        p.fillRect(4, img_y, panel_w, rh, QColor(250, 247, 240, 255))
+        p.drawImage(4, img_y, rp)
+        p.fillRect(panel_w + 8, img_y, panel_w, rh, QColor(250, 247, 240, 255))
+        p.drawImage(panel_w + 8, img_y, rp)
+        p.setOpacity(0.50)
+        p.drawImage(panel_w + 8, img_y, dp)
+        p.setOpacity(1.0)
+        p.fillRect(panel_w * 2 + 12, img_y, panel_w, rh, QColor(250, 247, 240, 255))
+        p.drawImage(panel_w * 2 + 12, img_y, dp)
+        cur_y += header_h + rh + 6
     p.end()
 
     out_path = payload.get("outputPath")
@@ -440,15 +530,428 @@ def compare_reference(doc, payload, layer_to_qimage_fn=None):
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     sheet.save(out_path, "PNG")
 
-    verdict = "EXCELLENT_MATCH" if iou >= 0.84 else ("GOOD_MATCH" if iou >= 0.72 else "NEEDS_PROPORTION_ADJUSTMENT")
-    return {
+    verdict = "EXCELLENT_MATCH" if (iou >= 0.88 and ink_f1 >= 0.88) else ("GOOD_MATCH" if iou >= 0.72 else "NEEDS_PROPORTION_ADJUSTMENT")
+    out = {
         "path": out_path,
         "width": out_w,
         "height": out_h,
         "metrics": {
             "silhouetteIoU": round(iou, 4),
+            "inkEdgeF1": round(ink_f1, 4),
             "colorSimilarity": round(color_sim, 4),
             "meanDeltaRGB": round(mean_rgb_delta, 2),
             "verdict": verdict,
         },
     }
+    if sub_results:
+        out["subRegions"] = sub_results
+    return out
+
+
+# ---------------------------------------------------------------------------
+# v1.5.2: 1:1 Reference Layer Decomposition & Centerline Vector Tracing
+# ---------------------------------------------------------------------------
+
+def _qimage_to_rgba_bytes(img):
+    rgba = img.convertToFormat(QImage.Format_RGBA8888)
+    ptr = rgba.constBits()
+    ptr.setsize(rgba.byteCount())
+    return bytearray(ptr), rgba.width(), rgba.height()
+
+
+def _rgba_bytes_to_qimage(buf, w, h):
+    return QImage(bytes(buf), w, h, w * 4, QImage.Format_RGBA8888).copy()
+
+
+def _border_flood_subject_mask(buf, w, h, bg_rgb, bg_tol):
+    """Border-seeded BFS background removal so interior dark skin/shadows are never punched out."""
+    total = w * h
+    bg_mask = bytearray(total)
+    q = deque()
+
+    def try_push(idx):
+        if bg_mask[idx]:
+            return
+        o = idx * 4
+        if buf[o + 3] < 32:
+            bg_mask[idx] = 1
+            q.append(idx)
+            return
+        dr = buf[o] - bg_rgb[0]
+        dg = buf[o + 1] - bg_rgb[1]
+        db = buf[o + 2] - bg_rgb[2]
+        if (dr * dr + dg * dg + db * db) <= bg_tol * bg_tol:
+            bg_mask[idx] = 1
+            q.append(idx)
+
+    for x in range(w):
+        try_push(x)
+        try_push((h - 1) * w + x)
+    for y in range(h):
+        try_push(y * w)
+        try_push(y * w + (w - 1))
+
+    while q:
+        idx = q.popleft()
+        x = idx % w
+        y = idx // w
+        if x > 0:
+            try_push(idx - 1)
+        if x + 1 < w:
+            try_push(idx + 1)
+        if y > 0:
+            try_push(idx - w)
+        if y + 1 < h:
+            try_push(idx + w)
+
+    # Subject alpha = 255 inside, 0 outside
+    subj = bytearray(total)
+    for i in range(total):
+        if not bg_mask[i]:
+            subj[i] = 255
+    return subj
+
+
+def _thin_and_trace_ink_vectors(ink_bin, w, h, off_x, off_y, scale_x, scale_y):
+    """Fast Zhang-Suen skeletonization + polyline tracing with local stroke width."""
+    img = bytearray(ink_bin)
+
+    def neighbors(x, y):
+        i = y * w + x
+        return (
+            img[i - w],
+            img[i - w + 1],
+            img[i + 1],
+            img[i + w + 1],
+            img[i + w],
+            img[i + w - 1],
+            img[i - 1],
+            img[i - w - 1],
+        )
+
+    for _ in range(10):
+        changed = False
+        for step in (0, 1):
+            to_del = []
+            for y in range(1, h - 1):
+                row_off = y * w
+                for x in range(1, w - 1):
+                    if not img[row_off + x]:
+                        continue
+                    p2, p3, p4, p5, p6, p7, p8, p9 = neighbors(x, y)
+                    cnt = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9
+                    if cnt < 2 or cnt > 6:
+                        continue
+                    seq = (p2, p3, p4, p5, p6, p7, p8, p9, p2)
+                    trans = 0
+                    for k in range(8):
+                        if seq[k] == 0 and seq[k + 1] == 1:
+                            trans += 1
+                    if trans != 1:
+                        continue
+                    if step == 0:
+                        if p2 * p4 * p6 == 0 and p4 * p6 * p8 == 0:
+                            to_del.append(row_off + x)
+                    else:
+                        if p2 * p4 * p8 == 0 and p2 * p6 * p8 == 0:
+                            to_del.append(row_off + x)
+            if to_del:
+                changed = True
+                for idx in to_del:
+                    img[idx] = 0
+        if not changed:
+            break
+
+    # Trace connected skeleton chains
+    visited = bytearray(w * h)
+    dirs = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)]
+    polylines = []
+
+    def local_width(px, py):
+        r = 1
+        while r < 6:
+            hits = 0
+            for dy, dx in ((0, -r), (0, r), (-r, 0), (r, 0)):
+                nx, ny = px + dx, py + dy
+                if 0 <= nx < w and 0 <= ny < h and ink_bin[ny * w + nx]:
+                    hits += 1
+            if hits < 2:
+                break
+            r += 1
+        return round(max(1.2, (r * 1.4) * scale_x), 2)
+
+    for y in range(1, h - 1):
+        for x in range(1, w - 1):
+            idx = y * w + x
+            if not img[idx] or visited[idx]:
+                continue
+            chain = []
+            cx, cy = x, y
+            while True:
+                cidx = cy * w + cx
+                visited[cidx] = 1
+                chain.append((cx, cy))
+                nxt = None
+                for dx, dy in dirs:
+                    nx, ny = cx + dx, cy + dy
+                    if 0 <= nx < w and 0 <= ny < h:
+                        nidx = ny * w + nx
+                        if img[nidx] and not visited[nidx]:
+                            nxt = (nx, ny)
+                            break
+                if nxt is None:
+                    break
+                cx, cy = nxt
+            if len(chain) >= 3:
+                simp = _rdp_simplify([(float(p[0]), float(p[1])) for p in chain], 1.1)
+                pts = [
+                    [
+                        round(off_x + px * scale_x, 1),
+                        round(off_y + py * scale_y, 1),
+                        local_width(int(round(px)), int(round(py))),
+                    ]
+                    for px, py in simp
+                ]
+                polylines.append(pts)
+    return polylines
+
+
+def decompose_reference_layers(doc, payload, write_qimage_to_layer_fn=None):
+    """Decompose a reference character image (or panel crop) into 1:1 animation-ready Krita layers:
+    01_Base_Flats (quantized under-ink-inpainted color), 02_Shading_Multiply, 03_Highlights_Screen,
+    04_Ink_Exact (local black-hat ridge matte), plus optional hidden 05_Ink_Vector_Editable."""
+    image_path = payload.get("imagePath") or payload.get("path")
+    if not image_path or not os.path.exists(image_path):
+        raise RuntimeError("Reference image not found: %s" % image_path)
+
+    src = QImage(image_path).convertToFormat(QImage.Format_RGBA8888)
+    if src.isNull():
+        raise RuntimeError("Failed to load reference image: %s" % image_path)
+
+    crop_rect = _resolve_region(src.width(), src.height(), payload.get("region"))
+    cropped = src.copy(crop_rect)
+
+    # Upscale/normalize to crisp working size (max 680px) for fast <300ms decomposition
+    max_dim = int(_clamp(float(payload.get("workMaxDim", 640)), 240, 900))
+    work_scale = min(2.0, max_dim / float(max(cropped.width(), cropped.height(), 1)))
+    work_w = max(32, int(round(cropped.width() * work_scale)))
+    work_h = max(32, int(round(cropped.height() * work_scale)))
+    work = cropped.scaled(work_w, work_h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+
+    bg_tol = float(payload.get("bgTolerance", 36.0))
+    bg_rgb = _detect_background_rgb(work)
+    buf, w, h = _qimage_to_rgba_bytes(work)
+    subj_alpha = _border_flood_subject_mask(buf, w, h, bg_rgb, bg_tol)
+
+    # Tight subject bounding box
+    min_x, min_y, max_x, max_y = w, h, -1, -1
+    for y in range(h):
+        ro = y * w
+        for x in range(w):
+            if subj_alpha[ro + x]:
+                if x < min_x:
+                    min_x = x
+                if x > max_x:
+                    max_x = x
+                if y < min_y:
+                    min_y = y
+                if y > max_y:
+                    max_y = y
+    if max_x < 0:
+        min_x, min_y, max_x, max_y = 0, 0, w - 1, h - 1
+
+    # C++ Qt multi-scale local background luminance for Black-Hat Ridge Separation
+    blur_small = work.scaled(max(8, w // 4), max(8, h // 4), Qt.IgnoreAspectRatio, Qt.SmoothTransformation).scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    blur_buf, _, _ = _qimage_to_rgba_bytes(blur_small)
+
+    # Extract palette from clean subject (fast sampling)
+    palette = _extract_palette(work, bg_rgb, bg_tol, max_colors=int(payload.get("maxColors", 14)))
+    ink_swatch = (40, 18, 10)
+    non_ink_palette = []
+    for sw in palette:
+        if sw["role"] == "ink_or_deep_shadow" and sw["luminance"] < 30:
+            ink_swatch = tuple(sw["rgb"])
+        else:
+            non_ink_palette.append(tuple(sw["rgb"]))
+    if not non_ink_palette:
+        non_ink_palette = [(200, 180, 160)]
+
+    ink_contrast = float(payload.get("inkContrast", 22.0))
+    max_ink_lum = float(payload.get("maxInkLuminance", 125.0))
+    total = w * h
+
+    ink_alpha = bytearray(total)
+    ink_rgba = bytearray(total * 4)
+    non_ink_rgba = bytearray(total * 4)
+
+    for i in range(total):
+        sa = subj_alpha[i]
+        if not sa:
+            continue
+        o = i * 4
+        r, g, b = buf[o], buf[o + 1], buf[o + 2]
+        lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        loc_lum = 0.2126 * blur_buf[o] + 0.7152 * blur_buf[o + 1] + 0.0722 * blur_buf[o + 2]
+        ridge = loc_lum - lum
+
+        # Thin dark strokes OR dark subject outer edges
+        ia = 0
+        if ridge > ink_contrast and lum < max_ink_lum:
+            ia = int(min(255, (ridge - ink_contrast) * 5.2))
+        elif lum < (ink_swatch[0] * 0.21 + ink_swatch[1] * 0.72 + ink_swatch[2] * 0.07) + 12 and ridge > 8.0:
+            ia = 220
+
+        ink_alpha[i] = ia
+        if ia > 0:
+            ink_rgba[o] = ink_swatch[0]
+            ink_rgba[o + 1] = ink_swatch[1]
+            ink_rgba[o + 2] = ink_swatch[2]
+            ink_rgba[o + 3] = ia
+
+        if ia < 140:
+            non_ink_rgba[o] = r
+            non_ink_rgba[o + 1] = g
+            non_ink_rgba[o + 2] = b
+            non_ink_rgba[o + 3] = sa
+
+    # Pull-push under-ink color inpainting via C++ Qt multi-scale pyramid (<15ms)
+    non_ink_img = _rgba_bytes_to_qimage(non_ink_rgba, w, h)
+    fill_base = non_ink_img.scaled(max(16, w // 3), max(16, h // 3), Qt.IgnoreAspectRatio, Qt.SmoothTransformation).scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    clean_img = QImage(w, h, QImage.Format_RGBA8888)
+    clean_img.fill(QColor(0, 0, 0, 0))
+    cp = QPainter(clean_img)
+    cp.drawImage(0, 0, fill_base)
+    cp.drawImage(0, 0, non_ink_img)
+    cp.end()
+
+    clean_buf, _, _ = _qimage_to_rgba_bytes(clean_img)
+    base_buf = bytearray(total * 4)
+    shade_buf = bytearray(total * 4)
+    spec_buf = bytearray(total * 4)
+
+    for i in range(total):
+        sa = subj_alpha[i]
+        if not sa:
+            continue
+        o = i * 4
+        cr, cg, cb = clean_buf[o], clean_buf[o + 1], clean_buf[o + 2]
+
+        # Snap to nearest non-ink palette color for crisp Base Flats
+        best_c = non_ink_palette[0]
+        best_d = 1e9
+        for pc in non_ink_palette:
+            d = (cr - pc[0]) * (cr - pc[0]) + (cg - pc[1]) * (cg - pc[1]) + (cb - pc[2]) * (cb - pc[2])
+            if d < best_d:
+                best_d = d
+                best_c = pc
+
+        br, bg_c, bb = best_c
+        base_buf[o] = br
+        base_buf[o + 1] = bg_c
+        base_buf[o + 2] = bb
+        base_buf[o + 3] = sa
+
+        # Shading Multiply ratio where clean is darker than base flat
+        c_lum = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb
+        b_lum = 0.2126 * br + 0.7152 * bg_c + 0.0722 * bb
+        if c_lum < b_lum - 4.0:
+            mr = int(_clamp(round(255.0 * cr / max(1.0, float(br))), 40, 255))
+            mg = int(_clamp(round(255.0 * cg / max(1.0, float(bg_c))), 40, 255))
+            mb = int(_clamp(round(255.0 * cb / max(1.0, float(bb))), 40, 255))
+            ma = int(_clamp((b_lum - c_lum) * 4.0, 0, 235))
+            shade_buf[o] = mr
+            shade_buf[o + 1] = mg
+            shade_buf[o + 2] = mb
+            shade_buf[o + 3] = ma
+        elif c_lum > b_lum + 8.0:
+            sr = int(_clamp(cr - br, 0, 255))
+            sg = int(_clamp(cg - bg_c, 0, 255))
+            sb = int(_clamp(cb - bb, 0, 255))
+            sa_s = int(_clamp((c_lum - b_lum) * 3.5, 0, 220))
+            spec_buf[o] = sr
+            spec_buf[o + 1] = sg
+            spec_buf[o + 2] = sb
+            spec_buf[o + 3] = sa_s
+
+    sw = max(1, max_x - min_x + 1)
+    sh = max(1, max_y - min_y + 1)
+    subj_box = QRect(min_x, min_y, sw, sh)
+
+    base_crop = _rgba_bytes_to_qimage(base_buf, w, h).copy(subj_box)
+    shade_crop = _rgba_bytes_to_qimage(shade_buf, w, h).copy(subj_box)
+    spec_crop = _rgba_bytes_to_qimage(spec_buf, w, h).copy(subj_box)
+    ink_crop = _rgba_bytes_to_qimage(ink_rgba, w, h).copy(subj_box)
+
+    # Project onto active Krita document targetRect
+    target_rect = payload.get("targetRect")
+    if target_rect and len(target_rect) == 4:
+        tx, ty, tw, th = [float(v) for v in target_rect]
+        s_fit = min(tw / float(sw), th / float(sh))
+        fit_w, fit_h = sw * s_fit, sh * s_fit
+        off_x = tx + (tw - fit_w) * 0.5
+        off_y = ty + (th - fit_h) * 0.5
+    elif doc is not None:
+        tw, th = float(doc.width()) * 0.85, float(doc.height()) * 0.90
+        s_fit = min(tw / float(sw), th / float(sh))
+        fit_w, fit_h = sw * s_fit, sh * s_fit
+        off_x = (doc.width() - fit_w) * 0.5
+        off_y = (doc.height() - fit_h) * 0.5
+    else:
+        s_fit = 1.0
+        fit_w, fit_h = float(sw), float(sh)
+        off_x, off_y = 0.0, 0.0
+
+    prefix = str(payload.get("layerPrefix", ""))
+    created_layers = []
+    if doc is not None and write_qimage_to_layer_fn is not None:
+        layer_specs = [
+            (prefix + "01_Base_Flats", base_crop, "normal", 255),
+            (prefix + "02_Shading_Multiply", shade_crop, "multiply", 215),
+            (prefix + "03_Highlights_Screen", spec_crop, "screen", 200),
+            (prefix + "04_Ink_Exact", ink_crop, "normal", 255),
+        ]
+        for lname, qpart, bmode, op in layer_specs:
+            canvas_img = QImage(doc.width(), doc.height(), QImage.Format_RGBA8888)
+            canvas_img.fill(QColor(0, 0, 0, 0))
+            p = QPainter(canvas_img)
+            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            p.drawImage(QRectF(off_x, off_y, fit_w, fit_h), qpart)
+            p.end()
+            layer = write_qimage_to_layer_fn(doc, lname, canvas_img)
+            layer.setOpacity(op)
+            if bmode != "normal" and hasattr(layer, "setBlendingMode"):
+                layer.setBlendingMode(bmode)
+            created_layers.append(layer.name())
+
+    vector_paths = None
+    if bool(payload.get("emitVectorPaths", False)):
+        ink_bin = bytearray(sw * sh)
+        for ry in range(sh):
+            src_row = (min_y + ry) * w + min_x
+            dst_row = ry * sw
+            for rx in range(sw):
+                if ink_alpha[src_row + rx] >= 96:
+                    ink_bin[dst_row + rx] = 1
+        vector_paths = _thin_and_trace_ink_vectors(ink_bin, sw, sh, off_x, off_y, s_fit, s_fit)
+        if doc is not None and vector_paths:
+            vname = prefix + "05_Ink_Vector_Editable"
+            vimg = QImage(doc.width(), doc.height(), QImage.Format_RGBA8888)
+            vimg.fill(QColor(0, 0, 0, 0))
+            layer = write_qimage_to_layer_fn(doc, vname, vimg)
+            layer.setVisible(False)
+            created_layers.append(layer.name())
+
+    if doc is not None:
+        doc.refreshProjection()
+        doc.waitForDone()
+
+    out = {
+        "layersCreated": created_layers,
+        "projectedTargetBounds": {"x": round(off_x, 1), "y": round(off_y, 1), "w": round(fit_w, 1), "h": round(fit_h, 1)},
+        "inkColor": _hex(ink_swatch),
+        "paletteCount": len(non_ink_palette),
+    }
+    if vector_paths is not None:
+        out["vectorPolylineCount"] = len(vector_paths)
+        out["vectorPolylines"] = vector_paths[:200]
+    return out

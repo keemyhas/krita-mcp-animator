@@ -8,7 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REFS_DIR = path.join(__dirname, "skills", "krita-mcp-animator", "references");
 const BRIDGE_URL = (process.env.KRITA_BRIDGE_URL || "http://127.0.0.1:5678").replace(/\/+$/, "");
 const PROTOCOL_VERSION = "2024-11-05";
-const SERVER_INFO = { name: "krita-mcp-animator", version: "1.5.1" };
+const SERVER_INFO = { name: "krita-mcp-animator", version: "1.5.2" };
 const FETCH_TIMEOUT_MS = 125_000;
 const PYTHON_ENABLED = String(process.env.KRITA_MCP_ENABLE_PYTHON || "").trim() === "1";
 
@@ -1253,8 +1253,54 @@ const TOOLS = [
         bgTolerance: { type: "number", minimum: 5, maximum: 120, description: "RGB distance threshold separating subject from background (default 36)." },
         panelWidth: { type: "integer", minimum: 160, maximum: 900, description: "Width of each comparison panel (default 420)." },
         panelHeight: { type: "integer", minimum: 160, maximum: 1200, description: "Height of each comparison panel (default 560)." },
+        subRegions: {
+          type: "array",
+          description: "Optional zoomed sub-region crops (e.g. face, hands) to append below the full-body QA strip.",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              rect: { type: "array", items: { type: "number" }, minItems: 4, maxItems: 4 },
+            },
+            required: ["name", "rect"],
+          },
+        },
       },
       required: ["referencePath"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_trace_reference_layers",
+    description:
+      "Decompose a reference character image (or panel crop) into 1:1 animation-ready Krita layers: 01_Base_Flats (quantized under-ink-inpainted color), 02_Shading_Multiply (finger/fold tonal shadows), 03_Highlights_Screen (eye/metal speculars), and 04_Ink_Exact (local black-hat ridge matte preserving delicate finger junctions). Optionally emits hidden 05_Ink_Vector_Editable centerlines when emitVectorPaths=true.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        imagePath: { type: "string", description: "Absolute path to the reference image." },
+        region: {
+          type: "array",
+          items: { type: "number" },
+          minItems: 4,
+          maxItems: 4,
+          description: "Optional crop [x, y, w, h] in pixels or normalized 0..1 coordinates.",
+        },
+        targetRect: {
+          type: "array",
+          items: { type: "number" },
+          minItems: 4,
+          maxItems: 4,
+          description: "Optional target [x, y, w, h] on the active Krita canvas.",
+        },
+        layerPrefix: { type: "string", description: "Optional prefix for created layers (e.g. 'Front_')." },
+        workMaxDim: { type: "integer", minimum: 240, maximum: 900, description: "Working max dimension for decomposition (default 640)." },
+        maxColors: { type: "integer", minimum: 3, maximum: 24, description: "Max palette swatches for Base Flats (default 14)." },
+        bgTolerance: { type: "number", minimum: 5, maximum: 120, description: "RGB distance threshold for border background flood removal (default 36)." },
+        inkContrast: { type: "number", minimum: 6, maximum: 80, description: "Local black-hat ridge contrast threshold separating ink from dark hair/beard (default 22)." },
+        maxInkLuminance: { type: "number", minimum: 30, maximum: 200, description: "Max luminance for ink extraction (default 125)." },
+        emitVectorPaths: { type: "boolean", description: "If true, also traces tapered_path centerlines onto a hidden 05_Ink_Vector_Editable layer (default false)." },
+      },
+      required: ["imagePath"],
       additionalProperties: false,
     },
   },
@@ -1840,6 +1886,7 @@ async function callTool(name, args) {
         "bgTolerance",
         "panelWidth",
         "panelHeight",
+        "subRegions",
       ]);
       const r = await bridgeRequest("POST", "/reference/compare", body);
       if (!r.ok) return errorResult(r.error);
@@ -1854,6 +1901,24 @@ async function callTool(name, args) {
         }
       }
       return { content };
+    }
+
+    case "krita_trace_reference_layers": {
+      const body = pickDefined(a, [
+        "imagePath",
+        "region",
+        "targetRect",
+        "layerPrefix",
+        "workMaxDim",
+        "maxColors",
+        "bgTolerance",
+        "inkContrast",
+        "maxInkLuminance",
+        "emitVectorPaths",
+      ]);
+      const r = await bridgeRequest("POST", "/reference/trace_layers", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(unwrapBridgeData(r)));
     }
 
     default:

@@ -93,7 +93,7 @@ assert.equal(responses[0].result.serverInfo.name, "krita-mcp-animator");
 assert.deepEqual(responses[1].result, {});
 
 const tools = responses[2].result.tools;
-assert.equal(tools.length, 39, `Expected 39 default MCP tools (Python opt-in hidden), got ${tools.length}`);
+assert.equal(tools.length, 40, `Expected 40 default MCP tools (Python opt-in hidden), got ${tools.length}`);
 
 const expectedTools = [
   "krita_health",
@@ -135,6 +135,7 @@ const expectedTools = [
   "krita_animate_sakuga_fx",
   "krita_analyze_reference",
   "krita_compare_reference",
+  "krita_trace_reference_layers",
 ];
 
 const toolNames = new Set(tools.map((t) => t.name));

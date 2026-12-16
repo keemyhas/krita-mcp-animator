@@ -18,29 +18,25 @@ Use this skill whenever you need to:
 
 ## PART A: Stroke-for-Stroke Reference Style Copying in Krita
 
-### 1. Lock Proportions & Palette with `krita_analyze_reference` (NEVER Guess Blind)
-Never eyeball `(x, y)` coordinates from memory — guessing inevitably drifts into generic overly-cartoonized proportions. Before painting a single stroke:
-1. Call **`krita_analyze_reference`** on the reference image (passing `region` in pixels or normalized `[0..1]` if cropping one panel of a multi-view sheet, plus `targetRect` on your Krita canvas and `importUnderlay: true` to place a locked `00_Reference_Underlay` at ~35% opacity).
-2. Read the returned **`widthProfile`** (20-slice anatomical widths for crown, temples, cheekbones, jaw, neck, shoulders, waist), **`silhouetteContour`** (exact outer anchor points in canvas coordinates), and **`palette`** (exact sampled HEX values for Ink, Deep Shadow/AO, Base, Midtone, and Highlights).
-3. Inspect the reference (`read_file`) to record its **Style DNA**:
-   - **Tapered Calligraphic Ink (`tapered_path`):** NEVER use flat uniform `strokeWidth` across an entire character. Use `tapered_path` (`closed: true, lightAngle: -135, shadowWeight: 1.35`) on outer silhouettes so shadow edges swell organically (`4.5–5.5px`) while lit edges thin (`2.4–3.2px`), and use `tapered_path` (`taperStart: 0.25, taperEnd: 0.25, minWidth: 0.7`) on eyelids, nose bridges, lip corners, knuckles, and cloth folds!
-   - **Multi-Pass Form Shading (NOT Flat 1-Tone Fills):** Combine base color fills with `clip_path` + `linear_gradient` / `radial_gradient` soft lighting (forehead/cheekbone/nose-bridge highlights, hair-fade gradients, cloth fold volume), warm/cool cel shadows, dark **ambient occlusion** (under beard, collar, lapels, nostrils, stethoscope), and crisp **specular glints** (eyes, metallic hardware, watches).
+### 1. 2-Path Reference-Locked Workflow (1:1 Fidelity)
+Never eyeball `(x, y)` coordinates from memory — guessing inevitably drifts into generic overly-cartoonized proportions. Follow the **2-Path Contract**:
+- **Path A — Views Present in Reference (`krita_trace_reference_layers`):**
+  1. Call **`krita_trace_reference_layers`** (`imagePath`, `region`, `targetRect`, `emitVectorPaths: false` by default).
+  2. This automatically removes the backdrop via border-seeded flood-fill and decomposes the view into **4 editable, animation-ready Krita layers**:
+     - `01_Base_Flats` (quantized under-ink-inpainted base colors — dark hair/beards stay solid here, never hollowed out)
+     - `02_Shading_Multiply` (`multiply` tonal shadows between fingers, under knuckles, and in cloth folds)
+     - `03_Highlights_Screen` (`screen` eye catchlights, watch crystal, and metallic speculars)
+     - `04_Ink_Exact` (local black-hat ridge matte preserving every 1–2px finger junction and facial crease)
+  3. Pass `emitVectorPaths: true` only when you need an editable `05_Ink_Vector_Editable` centerline layer (created hidden) for frame-by-frame limb redrawing.
+- **Path B — Synthesizing Missing Angles (e.g., 180° Back View):**
+  1. Call **`krita_analyze_reference`** to lock onto the Front View's 20-slice `widthProfile`, `silhouetteContour`, and sampled `palette`.
+  2. Paint `01_Silhouette_Flats` -> `02_Form_Light_And_AO` -> `03_Tapered_Ink` (`tapered_path` with `lightAngle: -135, shadowWeight: 1.35` and `taperStart`/`taperEnd: 0.25`) aligned to the exact same 10 horizontal proportion lines.
 
-### 2. Native Krita Layered Painting Stack (Animation-Ready)
-Create a high-resolution Krita document (`2400×1200` or `3200×1600` at `100 PPI`) and build every character view with this **non-destructive studio layer stack**:
-
-1. `00_Reference_Underlay` *(optional, hidden before export)* — Semi-transparent reference imported via `krita_analyze_reference(importUnderlay: true)`.
-2. `00_Proportion_Guides` *(hidden before export)* — 10 horizontal anatomical guide lines locked to `widthProfile` across all 4 turnaround views.
-3. `01_Silhouette_Flats` — Clean closed Bezier `path` (`M/L/Q/C/Z`) local color blocks aligned to `silhouetteContour`.
-4. `02_Form_Light_And_AO` — Clipped (`clip_path` or `create_clipping_group` with `inheritAlpha: true`) soft `linear_gradient` / `radial_gradient` volume light, cel shadows, and crevice Ambient Occlusion (under chin/beard, collar, lapels, nostrils, stethoscope).
-5. `03_Tapered_Ink_Linework` — *(Skip for lineless styles.)* Variable-weight calligraphic ink via `tapered_path` (thick shadow-weighted outer contour, razor-tapered interior folds & facial creases). Optionally tint with `krita_apply_style_preset(lineArtLayer, lineTintColor)`.
-6. `04_Highlights_Specular` — Crisp eye catchlights, skin forehead/nose-bridge sheen, and metallic speculars (stethoscope, watch, pins).
-
-### 3. Mandatory Reference Overlay QA Loop (`krita_compare_reference`)
-Never assume the first pass matches the reference:
-1. Run **`krita_compare_reference`** (`referencePath`, `refRegion`, `canvasRegion` or `layerName`) to generate the **3-panel Studio QA Comparison** (`[Reference | 50% Ghost Overlay | Krita Drawing]`) + quantitative `silhouetteIoU` and `colorSimilarity`.
-2. Inspect the 50% Ghost Overlay with `read_file`: if jawline, eye spacing, nose shape, shoulder slope, or collar alignment drifts by more than a few pixels (`silhouetteIoU < 0.80`), refine the strokes and re-verify until it locks onto the reference!
-3. Run `krita_check_silhouette` to verify silhouette readability before exporting to `assets/characters/<name>/`.
+### 2. Mandatory Zoomed Sub-Region QA (`krita_compare_reference`)
+Never rely on full-body silhouette IoU alone (which can hide hand or eye drift):
+1. Run **`krita_compare_reference`** with **`subRegions`** for `face` and `hands` (e.g., `[{"name": "face", "rect": [0.22, 0.0, 0.56, 0.42]}, {"name": "hands", "rect": [0.20, 0.68, 0.60, 0.24]}]`).
+2. Inspect the multi-row 3-panel QA sheet (`[Reference | 50% Ghost Overlay | Krita Drawing]`) via `read_file` and verify **`silhouetteIoU >= 0.88`** and **`inkEdgeF1 >= 0.90`** across full body, face, and fingers before exporting to `assets/characters/<name>/`.
+3. Run `krita_check_silhouette` to verify silhouette readability.
 
 ---
 

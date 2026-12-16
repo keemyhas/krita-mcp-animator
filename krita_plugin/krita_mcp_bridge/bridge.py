@@ -49,7 +49,7 @@ import PyQt5.QtWidgets as QtWidgets
 
 HOST = "127.0.0.1"
 PORT = 5678
-BRIDGE_VERSION = "1.5.1"
+BRIDGE_VERSION = "1.5.2"
 MAIN_THREAD_TIMEOUT = 120.0
 TIMER_INTERVAL_MS = 20
 
@@ -2797,6 +2797,12 @@ def _handle_reference_compare(payload):
     return style_reference.compare_reference(doc, payload, layer_to_qimage_fn=_layer_to_qimage)
 
 
+def _handle_reference_trace_layers(payload):
+    from . import style_reference
+    doc = _get_active_doc()
+    return style_reference.decompose_reference_layers(doc, payload, write_qimage_to_layer_fn=_write_qimage_to_layer)
+
+
 def _handle_python_execute(payload):
     code = payload.get("code")
     if code is None:
@@ -2980,6 +2986,8 @@ class Handler(BaseHTTPRequestHandler):
             self._dispatch(_handle_reference_analyze, payload)
         elif path == "/reference/compare":
             self._dispatch(_handle_reference_compare, payload)
+        elif path == "/reference/trace_layers":
+            self._dispatch(_handle_reference_trace_layers, payload)
         else:
             self._send_json(404, {"ok": False, "error": "Not found: %s" % path})
 

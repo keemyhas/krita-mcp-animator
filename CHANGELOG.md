@@ -2,6 +2,17 @@
 
 All notable changes to `krita-mcp-animator` are documented here.
 
+## [1.5.2] - 2026-12-16
+
+### Added
+- **1:1 Reference Layer Decomposition (`krita_trace_reference_layers`):**
+  - Border-seeded BFS background removal (preserves dark skin/shadows without punching holes).
+  - Local black-hat ridge filter isolating crisp `04_Ink_Exact` lineart (including interlocking fingers, eyelids, watch hands) while keeping dark hair/beards on `01_Base_Flats`.
+  - Under-ink pull-push color inpainting + 3-layer tonal separation (`01_Base_Flats`, `02_Shading_Multiply`, `03_Highlights_Screen`), plus optional hidden `05_Ink_Vector_Editable` (`emitVectorPaths: false` by default).
+- **Zoomed Multi-Crop & Ink Edge F1 QA (`krita_compare_reference`):**
+  - Added `inkEdgeF1` (`±2px` ridge overlap metric) and `subRegions` support for zoomed Face and Hands verification strips.
+
+
 ## [1.5.1] - 2026-12-16
 
 ### Added

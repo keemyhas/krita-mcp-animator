@@ -1,6 +1,6 @@
 {
   "name": "krita-mcp-animator",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "description": "Zero-dependency MCP server, Krita 5 bridge plugin, and Agent Skill for AI-driven 2D scene drawing, Bezier/SVG/raster painting, inline canvas vision, frame-by-frame animation, sprite sheets, and GIF/MP4 rendering.",
   "type": "module",
   "main": "server.mjs",
