@@ -1,5 +1,7 @@
 # Krita MCP Animator
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-keemyhas-krita-mcp-animator-1eec27a3/badge.svg)](https://www.tensorblock.co/mcp/servers/github-keemyhas-krita-mcp-animator-1eec27a3)
+
 [![CI](https://github.com/keemyhas/krita-mcp-animator/actions/workflows/ci.yml/badge.svg)](https://github.com/keemyhas/krita-mcp-animator/actions/workflows/ci.yml)
 [![Glama MCP Server](https://glama.ai/mcp/servers/keemyhas/krita-mcp-animator/badges/score.svg)](https://glama.ai/mcp/servers/keemyhas/krita-mcp-animator)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
