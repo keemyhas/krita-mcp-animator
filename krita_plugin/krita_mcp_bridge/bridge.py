@@ -49,8 +49,77 @@ import PyQt5.QtWidgets as QtWidgets
 
 HOST = "127.0.0.1"
 PORT = 5678
+BRIDGE_VERSION = "1.5.1"
 MAIN_THREAD_TIMEOUT = 120.0
 TIMER_INTERVAL_MS = 20
+
+try:
+    from .safety import (
+        BridgeHttpError,
+        CheckpointManager,
+        PythonExecutionGate,
+        history_action as _safety_history_action,
+        is_python_enabled as _is_python_enabled,
+    )
+    from .layer_anim_ops import (
+        layer_reorder as _ops_layer_reorder,
+        layer_transform as _ops_layer_transform,
+        timeline_playback as _ops_timeline_playback,
+    )
+    from .visual_qa import (
+        CanvasCompareStore,
+        capture_canvas_enhanced as _qa_capture_canvas,
+        render_contact_sheet as _qa_render_contact_sheet,
+        validate_project as _qa_validate_project,
+    )
+    from .render_jobs import RenderJobManager
+except Exception:
+    from safety import (
+        BridgeHttpError,
+        CheckpointManager,
+        PythonExecutionGate,
+        history_action as _safety_history_action,
+        is_python_enabled as _is_python_enabled,
+    )
+    from layer_anim_ops import (
+        layer_reorder as _ops_layer_reorder,
+        layer_transform as _ops_layer_transform,
+        timeline_playback as _ops_timeline_playback,
+    )
+    from visual_qa import (
+        CanvasCompareStore,
+        capture_canvas_enhanced as _qa_capture_canvas,
+        render_contact_sheet as _qa_render_contact_sheet,
+        validate_project as _qa_validate_project,
+    )
+    from render_jobs import RenderJobManager
+
+_CHECKPOINT_MANAGER = CheckpointManager()
+_PYTHON_GATE = PythonExecutionGate()
+_COMPARE_STORE = CanvasCompareStore()
+_RENDER_MANAGER = RenderJobManager()
+
+
+@contextlib.contextmanager
+def _batchmode_guard(doc):
+    prev = None
+    try:
+        if hasattr(doc, "batchmode"):
+            prev = bool(doc.batchmode())
+    except Exception:
+        prev = None
+    try:
+        doc.setBatchmode(True)
+    except Exception:
+        pass
+    try:
+        yield
+    finally:
+        if prev is not None:
+            try:
+                doc.setBatchmode(prev)
+            except Exception:
+                pass
 
 
 # ---------------------------------------------------------------------------
@@ -480,6 +549,11 @@ class MainThreadDispatcher:
                 data = fn(*args)
                 result_box["ok"] = True
                 result_box["data"] = data
+            except BridgeHttpError as exc:
+                result_box["ok"] = False
+                result_box["http_error"] = exc
+                result_box["error"] = exc.message
+                result_box["traceback"] = ""
             except Exception as exc:
                 result_box["ok"] = False
                 result_box["error"] = str(exc)
@@ -491,7 +565,7 @@ class MainThreadDispatcher:
     def call(self, fn, *args, timeout=MAIN_THREAD_TIMEOUT):
         """Run fn(*args) on the main thread and return its result.
 
-        Raises RuntimeError on timeout or if fn raised.
+        Raises BridgeHttpError or RuntimeError on timeout or if fn raised.
         """
         result_box = {}
         done_event = threading.Event()
@@ -501,6 +575,9 @@ class MainThreadDispatcher:
                 "Timed out waiting for main thread after %.1fs" % timeout
             )
         if not result_box.get("ok"):
+            http_err = result_box.get("http_error")
+            if http_err is not None:
+                raise http_err
             err = result_box.get("error", "Unknown error")
             tb = result_box.get("traceback", "")
             raise RuntimeError("%s\n%s" % (err, tb))
@@ -639,13 +716,13 @@ def _export_document(path, fmt):
         ok = doc.saveAs(path)
         if not ok:
             raise RuntimeError("saveAs failed for %s" % path)
-        return {"path": path, "format": "kra"}
-    doc.setBatchmode(True)
-    info = InfoObject()
-    ok = doc.exportImage(path, info)
+        return {"ok": True, "path": path, "format": "kra"}
+    with _batchmode_guard(doc):
+        info = InfoObject()
+        ok = doc.exportImage(path, info)
     if not ok:
         raise RuntimeError("exportImage failed for %s" % path)
-    return {"path": path, "format": fmt_l or "png"}
+    return {"ok": True, "path": path, "format": fmt_l or "png"}
 
 
 def _capture_canvas(maxWidth, outPath):
@@ -1170,9 +1247,15 @@ def _draw_svg(layerName, svg, clear):
     if doc is None:
         raise RuntimeError("No active document")
     layer = _find_layer(doc, layerName)
-    if layer is None or layer.type() != "vectorlayer":
+    if layer is None or layer.type() != "vectorlayer" or not hasattr(layer, "addShapesFromSvg"):
         root = doc.rootNode()
-        layer = doc.createNode(layerName or "Vector", "vectorlayer")
+        vname = layerName or "Vector"
+        if layer is not None and layer.type() != "vectorlayer":
+            vname = vname + "_Vector"
+        if hasattr(doc, "createVectorLayer"):
+            layer = doc.createVectorLayer(vname)
+        else:
+            layer = doc.createNode(vname, "vectorlayer")
         root.addChildNode(layer, None)
     if clear:
         # Remove existing shapes
@@ -1216,14 +1299,23 @@ def _apply_paint_commands(painter, commands):
                 r = QRectF(painter.viewport())
             painter.fillRect(r, QBrush(grad))
         elif ctype == "radial_gradient":
-            cx = float(cmd.get("cx", 0))
-            cy = float(cmd.get("cy", 0))
-            radius = float(cmd.get("radius", 100))
+            cx = float(cmd.get("cx", cmd.get("x", 0)))
+            cy = float(cmd.get("cy", cmd.get("y", 0)))
+            radius = float(cmd.get("radius", cmd.get("r", 100)))
             grad = QRadialGradient(cx, cy, radius)
-            for stop in cmd.get("stops", []):
-                offset = float(stop[0])
-                color = parse_qcolor(stop[1])
-                grad.setColorAt(offset, color)
+            stops = cmd.get("stops") or []
+            if stops:
+                for stop in stops:
+                    if isinstance(stop, dict):
+                        offset = float(stop.get("offset", 0))
+                        color = parse_qcolor(stop.get("color", "#00000000"))
+                    else:
+                        offset = float(stop[0])
+                        color = parse_qcolor(stop[1])
+                    grad.setColorAt(offset, color)
+            else:
+                grad.setColorAt(0.0, parse_qcolor(cmd.get("color", "#88FFFFFF")))
+                grad.setColorAt(1.0, parse_qcolor(cmd.get("endColor", "#00000000")))
             rect = cmd.get("rect")
             if rect:
                 r = QRectF(
@@ -1360,6 +1452,116 @@ def _apply_paint_commands(painter, commands):
             else:
                 painter.setPen(Qt.NoPen)
             painter.drawPath(path)
+        elif ctype == "tapered_path":
+            raw_pts = cmd.get("points", [])
+            if len(raw_pts) >= 2:
+                base_w = float(cmd.get("strokeWidth", cmd.get("width", 4.0)))
+                min_w = float(cmd.get("minWidth", 0.6))
+                taper_start = max(0.0, min(0.5, float(cmd.get("taperStart", 0.22))))
+                taper_end = max(0.0, min(0.5, float(cmd.get("taperEnd", 0.22))))
+                closed = bool(cmd.get("closed", False))
+                smooth = bool(cmd.get("smooth", True))
+                color = parse_qcolor(cmd.get("stroke", cmd.get("color", "#1A1412")))
+                light_rad = math.radians(float(cmd.get("lightAngle", -135.0)))
+                lx_dir, ly_dir = math.cos(light_rad), math.sin(light_rad)
+                shadow_weight = float(cmd.get("shadowWeight", 1.35))
+
+                pts = []
+                for p in raw_pts:
+                    px, py = float(p[0]), float(p[1])
+                    pw = float(p[2]) if len(p) >= 3 else None
+                    pts.append((px, py, pw))
+
+                # Catmull-Rom subdivision for organic ink flow
+                if smooth and len(pts) >= 3:
+                    sub = []
+                    steps = int(cmd.get("subdivisions", 6))
+                    n = len(pts)
+                    seg_count = n if closed else (n - 1)
+                    for i in range(seg_count):
+                        p0 = pts[(i - 1) % n] if closed else pts[max(0, i - 1)]
+                        p1 = pts[i % n]
+                        p2 = pts[(i + 1) % n]
+                        p3 = pts[(i + 2) % n] if closed else pts[min(n - 1, i + 2)]
+                        for s in range(steps):
+                            t = s / float(steps)
+                            t2 = t * t
+                            t3 = t2 * t
+                            x = 0.5 * ((2 * p1[0]) + (-p0[0] + p2[0]) * t + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3)
+                            y = 0.5 * ((2 * p1[1]) + (-p0[1] + p2[1]) * t + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3)
+                            if p1[2] is not None and p2[2] is not None:
+                                w = p1[2] + (p2[2] - p1[2]) * t
+                            else:
+                                w = p1[2] if p1[2] is not None else p2[2]
+                            sub.append((x, y, w))
+                    if not closed:
+                        sub.append(pts[-1])
+                    pts = sub
+
+                # Compute cumulative arc length
+                n = len(pts)
+                arc = [0.0] * n
+                for i in range(1, n):
+                    arc[i] = arc[i - 1] + math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])
+                total_len = max(1e-5, arc[-1])
+
+                left_side = []
+                right_side = []
+                for i in range(n):
+                    prev_p = pts[(i - 1) % n] if closed else pts[max(0, i - 1)]
+                    next_p = pts[(i + 1) % n] if closed else pts[min(n - 1, i + 1)]
+                    tx = next_p[0] - prev_p[0]
+                    ty = next_p[1] - prev_p[1]
+                    tlen = math.hypot(tx, ty)
+                    if tlen < 1e-6:
+                        nx, ny = 0.0, 1.0
+                    else:
+                        nx, ny = -ty / tlen, tx / tlen
+
+                    if pts[i][2] is not None:
+                        w = pts[i][2]
+                    elif closed:
+                        # Directional weight: thicker on shadow side, thinner on lit side
+                        dot = nx * lx_dir + ny * ly_dir
+                        factor = 1.0 + (shadow_weight - 1.0) * (-dot)
+                        w = max(min_w, base_w * max(0.55, factor))
+                    else:
+                        u = arc[i] / total_len
+                        env = 1.0
+                        if taper_start > 0 and u < taper_start:
+                            env = u / taper_start
+                        if taper_end > 0 and u > (1.0 - taper_end):
+                            env = min(env, (1.0 - u) / taper_end)
+                        env = env * env * (3.0 - 2.0 * env)  # smoothstep
+                        w = min_w + (base_w - min_w) * env
+
+                    hw = w * 0.5
+                    left_side.append(QPointF(pts[i][0] + nx * hw, pts[i][1] + ny * hw))
+                    right_side.append(QPointF(pts[i][0] - nx * hw, pts[i][1] - ny * hw))
+
+                ribbon = QPolygonF(left_side + list(reversed(right_side)))
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QBrush(color))
+                painter.drawPolygon(ribbon)
+        elif ctype == "clip_path":
+            cpath = QPainterPath()
+            for op in cmd.get("ops", []):
+                if not op:
+                    continue
+                code = str(op[0]).upper()
+                if code == "M" and len(op) >= 3:
+                    cpath.moveTo(float(op[1]), float(op[2]))
+                elif code == "L" and len(op) >= 3:
+                    cpath.lineTo(float(op[1]), float(op[2]))
+                elif code == "Q" and len(op) >= 5:
+                    cpath.quadTo(float(op[1]), float(op[2]), float(op[3]), float(op[4]))
+                elif code == "C" and len(op) >= 7:
+                    cpath.cubicTo(float(op[1]), float(op[2]), float(op[3]), float(op[4]), float(op[5]), float(op[6]))
+                elif code == "Z":
+                    cpath.closeSubpath()
+            painter.setClipPath(cpath)
+        elif ctype == "clear_clip":
+            painter.setClipping(False)
         elif ctype == "save":
             painter.save()
         elif ctype == "restore":
@@ -1954,26 +2156,63 @@ def _animation_render(outDir, prefix, startFrame, endFrame, exportMp4, exportGif
     }
 
 
+def _bridge_ctx(dispatcher=None):
+    ctx = {
+        "Krita": Krita,
+        "get_doc": _studio_get_doc,
+        "get_active_doc": _get_active_doc,
+        "get_app": _get_app,
+        "find_layer": _find_layer,
+        "layer_to_dict": _layer_to_dict,
+        "ensure_window": _ensure_window_for_doc,
+        "batchmode_guard": _batchmode_guard,
+        "dispatcher": dispatcher,
+        "http_error": BridgeHttpError,
+        "assert_not_rendering": _RENDER_MANAGER.assert_not_rendering,
+    }
+    ctx["maybe_auto_checkpoint"] = lambda doc, op, force=False, skip=False: _CHECKPOINT_MANAGER.maybe_auto_checkpoint(
+        ctx, doc, op, force=force, skip=skip
+    )
+    return ctx
+
+
+def _attach_auto_cp(res, cp):
+    if cp is not None and isinstance(res, dict):
+        res["autoCheckpoint"] = cp
+    return res
+
+
 def _handle_animation_setup(payload):
-    return _animation_setup(
+    _RENDER_MANAGER.assert_not_rendering()
+    ctx = _bridge_ctx()
+    cp = ctx["maybe_auto_checkpoint"](_get_active_doc(), "animation_setup", force=True, skip=bool(payload.get("skipCheckpoint", False)))
+    res = _animation_setup(
         payload.get("fps", 24),
         payload.get("startFrame", 0),
         payload.get("endFrame", 47),
         payload.get("animatedLayers", []),
     )
+    return _attach_auto_cp(res, cp)
 
 
 def _handle_animation_draw_frame(payload):
-    return _animation_draw_frame(
+    _RENDER_MANAGER.assert_not_rendering()
+    ctx = _bridge_ctx()
+    cp = ctx["maybe_auto_checkpoint"](_get_active_doc(), "draw_frame", force=False, skip=bool(payload.get("skipCheckpoint", False)))
+    res = _animation_draw_frame(
         payload.get("layerName", "AnimLayer"),
         payload.get("frame", 0),
         payload.get("clear", True),
         payload.get("commands", []),
     )
+    return _attach_auto_cp(res, cp)
 
 
 def _handle_animation_tween(payload):
-    return _animation_tween(
+    _RENDER_MANAGER.assert_not_rendering()
+    ctx = _bridge_ctx()
+    cp = ctx["maybe_auto_checkpoint"](_get_active_doc(), "tween_frames", force=True, skip=bool(payload.get("skipCheckpoint", False)))
+    res = _animation_tween(
         payload.get("layerName", "TweenLayer"),
         payload.get("startFrame", 0),
         payload.get("endFrame", 12),
@@ -1985,31 +2224,42 @@ def _handle_animation_tween(payload):
         payload.get("clear", True),
         payload.get("step", 1),
     )
+    return _attach_auto_cp(res, cp)
 
 
 def _handle_animation_draw_frames_batch(payload):
-    return _animation_draw_frames_batch(
+    _RENDER_MANAGER.assert_not_rendering()
+    ctx = _bridge_ctx()
+    cp = ctx["maybe_auto_checkpoint"](_get_active_doc(), "draw_frames_batch", force=True, skip=bool(payload.get("skipCheckpoint", False)))
+    res = _animation_draw_frames_batch(
         payload.get("layerName", "AnimLayer"),
         payload.get("frames", []),
     )
+    return _attach_auto_cp(res, cp)
 
 
 def _handle_animation_timeline(payload):
     action = payload.get("action")
     if not action:
-        raise RuntimeError("Missing 'action'")
-    return _animation_timeline(
+        raise BridgeHttpError(400, "Missing 'action'")
+    return _ops_timeline_playback(
+        _bridge_ctx(),
         action,
-        payload.get("frame"),
-        payload.get("layerName"),
-        payload.get("enabled"),
+        frame=payload.get("frame"),
+        layer_name=payload.get("layerName"),
+        enabled=payload.get("enabled"),
+        start_frame=payload.get("startFrame"),
+        end_frame=payload.get("endFrame"),
+        fps=payload.get("fps"),
+        skip_checkpoint=bool(payload.get("skipCheckpoint", False)),
     )
 
 
 def _handle_animation_spritesheet(payload):
+    _RENDER_MANAGER.assert_not_rendering()
     outPath = payload.get("outPath")
     if not outPath:
-        raise RuntimeError("Missing 'outPath'")
+        raise BridgeHttpError(400, "Missing 'outPath'")
     return _animation_export_spritesheet(
         outPath,
         payload.get("columns"),
@@ -2021,18 +2271,38 @@ def _handle_animation_spritesheet(payload):
     )
 
 
-def _handle_animation_render(payload):
+def _handle_animation_render_offthread(dispatcher, payload):
     outDir = payload.get("outDir")
     if not outDir:
-        raise RuntimeError("Missing 'outDir'")
-    return _animation_render(
-        outDir,
-        payload.get("prefix", "frame_"),
-        payload.get("startFrame"),
-        payload.get("endFrame"),
-        payload.get("exportMp4"),
-        payload.get("exportGif"),
-        payload.get("gifWidth"),
+        raise BridgeHttpError(400, "Missing 'outDir'")
+    return _RENDER_MANAGER.start_render(
+        _bridge_ctx(dispatcher=dispatcher),
+        out_dir=outDir,
+        prefix=payload.get("prefix", "frame_"),
+        start_frame=payload.get("startFrame"),
+        end_frame=payload.get("endFrame"),
+        export_mp4=payload.get("exportMp4"),
+        export_gif=payload.get("exportGif"),
+        gif_width=payload.get("gifWidth"),
+        async_mode=bool(payload.get("async", False)),
+        skip_existing_frames=bool(payload.get("skipExistingFrames", False)),
+        encode_only=bool(payload.get("encodeOnly", False)),
+    )
+
+
+def _handle_animation_contact_sheet(payload):
+    _RENDER_MANAGER.assert_not_rendering()
+    return _qa_render_contact_sheet(
+        _bridge_ctx(),
+        frames=payload.get("frames"),
+        start_frame=payload.get("startFrame"),
+        end_frame=payload.get("endFrame"),
+        step=payload.get("step"),
+        max_frames=payload.get("maxFrames", 16),
+        columns=payload.get("columns", 4),
+        thumb_width=payload.get("thumbWidth", 320),
+        include_labels=bool(payload.get("includeLabels", True)),
+        out_path=payload.get("outPath"),
     )
 
 
@@ -2110,23 +2380,43 @@ def _import_studio_module(mod_name):
 
 
 def _handle_animation_rig(payload):
+    _RENDER_MANAGER.assert_not_rendering()
+    ctx = _bridge_ctx()
+    cp = ctx["maybe_auto_checkpoint"](_get_active_doc(), "animate_rig", force=True, skip=bool((payload or {}).get("skipCheckpoint", False)))
     mod = _import_studio_module("studio_rig")
-    return mod.animate_rig(_studio_ctx(), payload or {})
+    return _attach_auto_cp(mod.animate_rig(_studio_ctx(), payload or {}), cp)
 
 
 def _handle_animation_lipsync(payload):
+    _RENDER_MANAGER.assert_not_rendering()
+    ctx = _bridge_ctx()
+    cp = ctx["maybe_auto_checkpoint"](_get_active_doc(), "lipsync_audio", force=True, skip=bool((payload or {}).get("skipCheckpoint", False)))
     mod = _import_studio_module("studio_rig")
-    return mod.lipsync_audio(_studio_ctx(), payload or {})
+    return _attach_auto_cp(mod.lipsync_audio(_studio_ctx(), payload or {}), cp)
 
 
 def _handle_animation_camera(payload):
+    _RENDER_MANAGER.assert_not_rendering()
+    ctx = _bridge_ctx()
+    cp = ctx["maybe_auto_checkpoint"](_get_active_doc(), "animate_camera", force=True, skip=bool((payload or {}).get("skipCheckpoint", False)))
     mod = _import_studio_module("studio_comp")
-    return mod.animate_camera(_studio_ctx(), payload or {})
+    return _attach_auto_cp(mod.animate_camera(_studio_ctx(), payload or {}), cp)
 
 
 def _handle_canvas_style_preset(payload):
+    _RENDER_MANAGER.assert_not_rendering()
+    ctx = _bridge_ctx()
+    cp = ctx["maybe_auto_checkpoint"](_get_active_doc(), "style_preset", force=True, skip=bool((payload or {}).get("skipCheckpoint", False)))
     mod = _import_studio_module("studio_comp")
-    return mod.apply_style_preset(_studio_ctx(), payload or {})
+    return _attach_auto_cp(mod.apply_style_preset(_studio_ctx(), payload or {}), cp)
+
+
+def _handle_animation_sakuga_fx(payload):
+    _RENDER_MANAGER.assert_not_rendering()
+    ctx = _bridge_ctx()
+    cp = ctx["maybe_auto_checkpoint"](_get_active_doc(), "sakuga_fx", force=True, skip=bool((payload or {}).get("skipCheckpoint", False)))
+    mod = _import_studio_module("sakuga_fx")
+    return _attach_auto_cp(mod.animate_sakuga_fx(_studio_ctx(), payload or {}), cp)
 
 
 # ---------------------------------------------------------------------------
@@ -2138,9 +2428,13 @@ def _handle_health():
     doc = app.activeDocument()
     return {
         "ok": True,
+        "bridgeVersion": BRIDGE_VERSION,
         "kritaVersion": app.version(),
         "activeDocument": doc.name() if doc is not None else None,
         "port": PORT,
+        "pythonEnabled": _is_python_enabled(),
+        "activeRenderJob": _RENDER_MANAGER.active_capture_job_id(),
+        "checkpointCount": _CHECKPOINT_MANAGER.count_for_doc(doc),
     }
 
 
@@ -2202,14 +2496,128 @@ def _handle_document_export(payload):
 
 
 def _handle_canvas_capture(payload):
-    maxWidth = payload.get("maxWidth", 1024)
-    outPath = payload.get("outPath")
-    return _capture_canvas(maxWidth, outPath)
+    return _qa_capture_canvas(
+        _bridge_ctx(),
+        max_width=payload.get("maxWidth", 1024),
+        out_path=payload.get("outPath"),
+        region=payload.get("region"),
+        zoom=payload.get("zoom"),
+        scaling=payload.get("scaling", "smooth"),
+        layer_name=payload.get("layerName"),
+        frame=payload.get("frame"),
+    )
+
+
+def _handle_canvas_compare(payload):
+    action = payload.get("action")
+    if not action:
+        raise BridgeHttpError(400, "Missing 'action'")
+    return _COMPARE_STORE.compare_canvas(
+        _bridge_ctx(),
+        action=action,
+        tag=payload.get("tag", "default"),
+        region=payload.get("region"),
+        layer_name=payload.get("layerName"),
+        frame=payload.get("frame"),
+        include_diff=bool(payload.get("includeDiff", True)),
+        max_width=payload.get("maxWidth", 1280),
+        out_path=payload.get("outPath"),
+        threshold=payload.get("threshold", 4),
+    )
+
+
+def _handle_project_checkpoint(payload):
+    action = payload.get("action")
+    if not action:
+        raise BridgeHttpError(400, "Missing 'action'")
+    ctx = _bridge_ctx()
+    if action == "save":
+        return _CHECKPOINT_MANAGER.save(ctx, label=payload.get("label") or "manual", auto=False)
+    if action == "list":
+        return _CHECKPOINT_MANAGER.list(ctx)
+    if action == "restore":
+        _RENDER_MANAGER.assert_not_rendering()
+        cp_id = payload.get("checkpointId") or "latest"
+        return _CHECKPOINT_MANAGER.restore(
+            ctx,
+            checkpoint_id=cp_id,
+            restore_to_path=payload.get("restoreToPath"),
+            close_current=bool(payload.get("closeCurrent", False)),
+        )
+    if action == "prune":
+        return _CHECKPOINT_MANAGER.prune(ctx, keep_last=payload.get("keepLast", 5))
+    raise BridgeHttpError(400, "Unknown checkpoint action: %s" % action)
+
+
+def _handle_project_history(payload):
+    _RENDER_MANAGER.assert_not_rendering()
+    action = payload.get("action")
+    if not action:
+        raise BridgeHttpError(400, "Missing 'action'")
+    return _safety_history_action(_bridge_ctx(), action, steps=payload.get("steps", 1))
+
+
+def _handle_project_validate(payload):
+    return _qa_validate_project(
+        _bridge_ctx(),
+        kra_path=payload.get("kraPath"),
+        test_reopen=bool(payload.get("testReopen", False)),
+        expected_layers=payload.get("expectedLayers"),
+        expected_frames=payload.get("expectedFrames"),
+        expected_files=payload.get("expectedFiles"),
+    )
+
+
+def _handle_layer_transform(payload):
+    layer_name = payload.get("layerName")
+    if not layer_name:
+        raise BridgeHttpError(400, "Missing 'layerName'")
+    return _ops_layer_transform(
+        _bridge_ctx(),
+        layer_name=layer_name,
+        translate_x=payload.get("translateX", 0.0),
+        translate_y=payload.get("translateY", 0.0),
+        scale_x=payload.get("scaleX", 1.0),
+        scale_y=payload.get("scaleY", 1.0),
+        rotate=payload.get("rotate", 0.0),
+        flip_x=bool(payload.get("flipX", False)),
+        flip_y=bool(payload.get("flipY", False)),
+        pivot=payload.get("pivot", "center"),
+        interpolation=payload.get("interpolation", "smooth"),
+        frame=payload.get("frame", "current"),
+        skip_checkpoint=bool(payload.get("skipCheckpoint", False)),
+    )
 
 
 def _handle_layer_manage(payload):
-    return _layer_manage(
-        payload.get("action"),
+    action = payload.get("action")
+    if action == "reorder":
+        name = payload.get("name")
+        position = payload.get("position")
+        if not name or not position:
+            raise BridgeHttpError(400, "Missing 'name' or 'position' for reorder")
+        return _ops_layer_reorder(
+            _bridge_ctx(),
+            name=name,
+            position=position,
+            target_layer_name=payload.get("targetLayerName"),
+            parent_name=payload.get("parentName"),
+            allow_keyframe_loss=bool(payload.get("allowKeyframeLoss", False)),
+            skip_checkpoint=bool(payload.get("skipCheckpoint", False)),
+        )
+    if action in ("delete", "merge_down", "create_clipping_group", "create", "duplicate"):
+        _RENDER_MANAGER.assert_not_rendering()
+    cp = None
+    if action in ("delete", "merge_down", "create_clipping_group"):
+        ctx = _bridge_ctx()
+        cp = ctx["maybe_auto_checkpoint"](
+            _get_active_doc(),
+            "layer_%s" % action,
+            force=True,
+            skip=bool(payload.get("skipCheckpoint", False)),
+        )
+    res = _layer_manage(
+        action,
         payload.get("name"),
         payload.get("layerType", "paintlayer"),
         payload.get("parentName"),
@@ -2223,6 +2631,7 @@ def _handle_layer_manage(payload):
         payload.get("clipLayerName"),
         payload.get("clipBlendingMode"),
     )
+    return _attach_auto_cp(res, cp)
 
 
 def _handle_mask_add(payload):
@@ -2342,18 +2751,63 @@ def _handle_draw_raster(payload):
 
 
 def _handle_filter_apply(payload):
+    _RENDER_MANAGER.assert_not_rendering()
     layerName = payload.get("layerName")
     filterName = payload.get("filterName")
     if not layerName or not filterName:
-        raise RuntimeError("Missing 'layerName' or 'filterName'")
-    return _filter_apply(layerName, filterName, payload.get("config", {}))
+        raise BridgeHttpError(400, "Missing 'layerName' or 'filterName'")
+    ctx = _bridge_ctx()
+    cp = ctx["maybe_auto_checkpoint"](_get_active_doc(), "filter_%s" % filterName, force=True, skip=bool(payload.get("skipCheckpoint", False)))
+    res = _filter_apply(layerName, filterName, payload.get("config", {}))
+    return _attach_auto_cp(res, cp)
+
+
+def _write_qimage_to_layer(doc, layer_name, qimg):
+    """Write an RGBA8888 QImage to a named paint layer (creating it if needed)."""
+    layer = doc.nodeByName(layer_name)
+    if layer is None:
+        layer = doc.createNode(layer_name, "paintlayer")
+        doc.rootNode().addChildNode(layer, None)
+    bgra = qimg.convertToFormat(QImage.Format_ARGB32)
+    ptr = bgra.constBits()
+    ptr.setsize(bgra.byteCount())
+    layer.setPixelData(bytes(ptr), 0, 0, bgra.width(), bgra.height())
+    return layer
+
+
+def _layer_to_qimage(doc, layer_name):
+    layer = doc.nodeByName(layer_name)
+    if layer is None:
+        raise RuntimeError("Layer not found: %s" % layer_name)
+    w, h = doc.width(), doc.height()
+    raw = layer.pixelData(0, 0, w, h)
+    return QImage(bytes(raw), w, h, w * 4, QImage.Format_ARGB32).convertToFormat(QImage.Format_RGBA8888)
+
+
+def _handle_reference_analyze(payload):
+    from . import style_reference
+    app = Krita.instance()
+    doc = app.activeDocument() if app else None
+    return style_reference.analyze_reference(doc, payload, write_qimage_to_layer_fn=_write_qimage_to_layer)
+
+
+def _handle_reference_compare(payload):
+    from . import style_reference
+    doc = _get_active_doc()
+    return style_reference.compare_reference(doc, payload, layer_to_qimage_fn=_layer_to_qimage)
 
 
 def _handle_python_execute(payload):
     code = payload.get("code")
     if code is None:
-        raise RuntimeError("Missing 'code'")
-    return _python_execute(code)
+        raise BridgeHttpError(400, "Missing 'code'")
+    return _PYTHON_GATE.execute(
+        _bridge_ctx(),
+        code=code,
+        confirmed=bool(payload.get("confirmed", False)),
+        approval_token=payload.get("approvalToken"),
+        skip_checkpoint=bool(payload.get("skipCheckpoint", False)),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2395,6 +2849,34 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, data)
             else:
                 self._send_json(200, {"ok": True, "data": data})
+        except BridgeHttpError as exc:
+            body = {"ok": False, "error": exc.message}
+            if exc.details is not None:
+                body["details"] = exc.details
+            self._send_json(exc.status_code, body)
+        except Exception as exc:
+            self._send_json(
+                500,
+                {
+                    "ok": False,
+                    "error": str(exc),
+                    "traceback": traceback.format_exc(),
+                },
+            )
+
+    def _run_direct(self, fn, *args):
+        """Run non-Qt-main-thread handlers (e.g. render job manager) directly on HTTP thread."""
+        try:
+            data = fn(*args)
+            if isinstance(data, dict) and "ok" in data:
+                self._send_json(200, data)
+            else:
+                self._send_json(200, {"ok": True, "data": data})
+        except BridgeHttpError as exc:
+            body = {"ok": False, "error": exc.message}
+            if exc.details is not None:
+                body["details"] = exc.details
+            self._send_json(exc.status_code, body)
         except Exception as exc:
             self._send_json(
                 500,
@@ -2406,11 +2888,16 @@ class Handler(BaseHTTPRequestHandler):
             )
 
     def do_GET(self):
-        path = self.path.split("?", 1)[0]
+        path, _, query = self.path.partition("?")
         if path == "/health":
             self._dispatch(_handle_health)
         elif path == "/scene":
             self._dispatch(_handle_scene)
+        elif path == "/animation/render/status":
+            from urllib.parse import parse_qs
+            qs = parse_qs(query)
+            job_id = qs.get("jobId", [None])[0]
+            self._run_direct(_RENDER_MANAGER.get_status, job_id)
         else:
             self._send_json(404, {"ok": False, "error": "Not found: %s" % path})
 
@@ -2423,8 +2910,16 @@ class Handler(BaseHTTPRequestHandler):
             self._dispatch(_handle_document_open, payload)
         elif path == "/document/export":
             self._dispatch(_handle_document_export, payload)
+        elif path == "/project/checkpoint":
+            self._dispatch(_handle_project_checkpoint, payload)
+        elif path == "/project/history":
+            self._dispatch(_handle_project_history, payload)
+        elif path == "/project/validate":
+            self._dispatch(_handle_project_validate, payload)
         elif path == "/canvas/capture":
             self._dispatch(_handle_canvas_capture, payload)
+        elif path == "/canvas/compare":
+            self._dispatch(_handle_canvas_compare, payload)
         elif path == "/canvas/check_silhouette":
             self._dispatch(_handle_check_silhouette, payload)
         elif path == "/canvas/composite_grade":
@@ -2433,6 +2928,8 @@ class Handler(BaseHTTPRequestHandler):
             self._dispatch(_handle_extract_sprite, payload)
         elif path == "/layer/manage":
             self._dispatch(_handle_layer_manage, payload)
+        elif path == "/layer/transform":
+            self._dispatch(_handle_layer_transform, payload)
         elif path == "/mask/add":
             self._dispatch(_handle_mask_add, payload)
         elif path == "/layer/import_image":
@@ -2461,8 +2958,14 @@ class Handler(BaseHTTPRequestHandler):
             self._dispatch(_handle_animation_timeline, payload)
         elif path == "/animation/spritesheet":
             self._dispatch(_handle_animation_spritesheet, payload)
+        elif path == "/animation/contact_sheet":
+            self._dispatch(_handle_animation_contact_sheet, payload)
         elif path == "/animation/render":
-            self._dispatch(_handle_animation_render, payload)
+            self._run_direct(_handle_animation_render_offthread, self.dispatcher, payload)
+        elif path == "/animation/render/status":
+            self._run_direct(_RENDER_MANAGER.get_status, payload.get("jobId"))
+        elif path == "/animation/render/cancel":
+            self._run_direct(_RENDER_MANAGER.cancel, payload.get("jobId"))
         elif path == "/animation/rig":
             self._dispatch(_handle_animation_rig, payload)
         elif path == "/animation/lipsync":
@@ -2471,6 +2974,12 @@ class Handler(BaseHTTPRequestHandler):
             self._dispatch(_handle_animation_camera, payload)
         elif path == "/canvas/style_preset":
             self._dispatch(_handle_canvas_style_preset, payload)
+        elif path == "/animation/sakuga_fx":
+            self._dispatch(_handle_animation_sakuga_fx, payload)
+        elif path == "/reference/analyze":
+            self._dispatch(_handle_reference_analyze, payload)
+        elif path == "/reference/compare":
+            self._dispatch(_handle_reference_compare, payload)
         else:
             self._send_json(404, {"ok": False, "error": "Not found: %s" % path})
 

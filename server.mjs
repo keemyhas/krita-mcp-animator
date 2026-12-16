@@ -8,8 +8,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REFS_DIR = path.join(__dirname, "skills", "krita-mcp-animator", "references");
 const BRIDGE_URL = (process.env.KRITA_BRIDGE_URL || "http://127.0.0.1:5678").replace(/\/+$/, "");
 const PROTOCOL_VERSION = "2024-11-05";
-const SERVER_INFO = { name: "krita-mcp-animator", version: "1.4.5" };
+const SERVER_INFO = { name: "krita-mcp-animator", version: "1.5.1" };
 const FETCH_TIMEOUT_MS = 125_000;
+const PYTHON_ENABLED = String(process.env.KRITA_MCP_ENABLE_PYTHON || "").trim() === "1";
 
 // One-command CLI setup mode: `npx -y github:keemyhas/krita-mcp-animator --setup`
 const cliArgs = process.argv.slice(2);
@@ -54,6 +55,27 @@ const RESOURCES = [
     description: "Parent-child cutout rigs, 2-bone analytic IK, Verlet cloth/hair physics, volume-preserving squash & stretch, Preston Blair/Rhubarb 9-viseme WAV lip-sync, 2.5D multi-plane parallax camera, sakuga impact frames, and 7 studio Satsuei look presets.",
     mimeType: "text/markdown",
     file: "studio-animation-rigging.md",
+  },
+  {
+    uri: "krita://reference/sakuga-action-pipeline",
+    name: "Sakuga 2D Action & Elemental FX Production Pipeline",
+    description: "6-stage painterly lineless 2D sakuga fight pipeline: short impact-locked cuts, overscanned Z-depth plates, hybrid extreme-pose slot swaps + 2-bone IK + Verlet cape physics, 24fps elemental FX (lava_wave, water_whip, combustion_ring, fireball_barrage, speed_lines), multi-plane camera shake/impact flashes, and ffmpeg motion-blur mastering.",
+    mimeType: "text/markdown",
+    file: "sakuga-action-pipeline.md",
+  },
+  {
+    uri: "krita://reference/animation-director",
+    name: "Animation Art Direction, Storyboarding & Scene Staging",
+    description: "5-stage director pre-production pipeline (beat sheet, thumbnail storyboards, audio-first X-sheet timing, color scripting, value hierarchy), 180-degree rule, eye trace across cuts, simulated lens psychology (24/35/50/85mm), and structured Krita MCP shot manifests.",
+    mimeType: "text/markdown",
+    file: "animation-director.md",
+  },
+  {
+    uri: "krita://reference/style-painter-turnarounds",
+    name: "Stroke-for-Stroke Style Painting & Multi-Angle Character Turnarounds",
+    description: "Reference Style DNA extraction, native Krita layered stroke-for-stroke painting (Bezier paths, Inherit Alpha shading/rim, Nuru-sen line tinting), and 4-view character body turnaround sheets (Front, 3/4 Angular, Side, Back) with 10-line horizontal proportion grids and RGBA sprite extraction.",
+    mimeType: "text/markdown",
+    file: "style-painter-turnarounds.md",
   },
 ];
 
@@ -153,6 +175,15 @@ async function bridgeRequest(method, path, body) {
   return { ok: true, data: parsed };
 }
 
+function unwrapBridgeData(r) {
+  if (!r || !r.data || typeof r.data !== "object") return {};
+  return r.data.data && typeof r.data.data === "object" ? r.data.data : r.data;
+}
+
+function getActiveTools() {
+  return PYTHON_ENABLED ? TOOLS : TOOLS.filter((t) => t.name !== "krita_execute_python");
+}
+
 const TOOLS = [
   {
     name: "krita_health",
@@ -224,35 +255,192 @@ const TOOLS = [
     },
   },
   {
-    name: "krita_capture_canvas",
+    name: "krita_checkpoint",
     description:
-      "Capture a PNG snapshot of the current canvas (optionally downscaled to maxWidth) and return it as an image so you can visually inspect the artwork. Also returns the saved file path and dimensions.",
+      "Save, list, restore, or prune versioned .kra project checkpoints stored in a centralized user folder (non-disruptive; never alters the active document's file path or overwrites original files on restore unless restoreToPath is explicitly provided).",
     inputSchema: {
       type: "object",
       properties: {
-        maxWidth: {
+        action: {
+          type: "string",
+          enum: ["save", "list", "restore", "prune"],
+          description: "Checkpoint operation to perform.",
+        },
+        label: { type: "string", description: "Short descriptive label when action='save' (e.g. 'before_inking')." },
+        checkpointId: {
+          type: "string",
+          description: "Checkpoint ID to restore (e.g. 'cp_0003' or 'latest') when action='restore'.",
+        },
+        restoreToPath: {
+          type: "string",
+          description: "Optional file path to copy the checkpoint to before opening (otherwise opens checkpoint copy non-destructively).",
+        },
+        closeCurrent: {
+          type: "boolean",
+          description: "If true, close the previous active document tab after restoring (default false).",
+        },
+        keepLast: {
+          type: "integer",
+          minimum: 0,
+          description: "Number of most recent checkpoints to keep when action='prune' (default 5).",
+        },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_history",
+    description:
+      "Perform undo/redo or inspect undo/redo availability via Krita's edit_undo/edit_redo actions. Note: direct pixelData writes may not always push to Krita's undo stack, so use krita_checkpoint for guaranteed rollback.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["undo", "redo", "status"],
+          description: "History action to execute.",
+        },
+        steps: {
           type: "integer",
           minimum: 1,
-          description: "Optional maximum width in pixels for the captured image (aspect ratio preserved).",
+          maximum: 20,
+          description: "Number of undo/redo steps (default 1, max 20).",
         },
-        outPath: {
-          type: "string",
-          description: "Optional absolute path where the PNG snapshot should be written.",
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_validate_project",
+    description:
+      "Post-edit validation loop: checks that the active document is healthy, optional saved .kra archive is valid (and optionally headlessly re-openable via testReopen), expected layers/keyframes exist (and are non-empty), and exported files exist and decode cleanly.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kraPath: { type: "string", description: "Optional saved .kra file path to verify ZIP/maindoc.xml integrity." },
+        testReopen: {
+          type: "boolean",
+          description: "If true with kraPath, headlessly open and close the .kra in Krita to confirm it parses without disturbing the active view.",
+        },
+        expectedLayers: {
+          type: "array",
+          description: "Layer names or specs: string or { name, type?, visible?, nonEmpty? }.",
+          items: { anyOf: [{ type: "string" }, { type: "object", additionalProperties: true }] },
+        },
+        expectedFrames: {
+          type: "array",
+          description: "Keyframe checks: { layerName, frames: number[], nonEmpty?: boolean }.",
+          items: { type: "object", additionalProperties: true },
+        },
+        expectedFiles: {
+          type: "array",
+          description: "Exported file checks: path string or { path, minBytes?, checkImageDecode? }.",
+          items: { anyOf: [{ type: "string" }, { type: "object", additionalProperties: true }] },
         },
       },
       additionalProperties: false,
     },
   },
   {
-    name: "krita_manage_layer",
+    name: "krita_capture_canvas",
     description:
-      "Manage layers in the active document: create, delete, update, set_active, duplicate, merge_down, or create_clipping_group (non-destructive Inherit Alpha clipping group). Supports inheritAlpha, alphaLock, colorLabel (0-8), visibility, opacity, and blendingMode.",
+      "Capture a PNG snapshot of the full canvas, a cropped region (with optional zoom and nearest/smooth scaling), a single layer, or a specific animation frame, and return it inline as an image for visual inspection.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        maxWidth: {
+          type: "integer",
+          minimum: 1,
+          description: "Optional maximum width in pixels for the captured image (aspect ratio preserved; default 1024).",
+        },
+        outPath: {
+          type: "string",
+          description: "Optional absolute path where the PNG snapshot should be written.",
+        },
+        region: {
+          type: "object",
+          description: "Optional crop rectangle in canvas pixels: { x, y, width, height }.",
+          properties: {
+            x: { type: "integer" },
+            y: { type: "integer" },
+            width: { type: "integer", minimum: 1 },
+            height: { type: "integer", minimum: 1 },
+          },
+          required: ["x", "y", "width", "height"],
+          additionalProperties: false,
+        },
+        zoom: {
+          type: "number",
+          minimum: 0.25,
+          maximum: 8,
+          description: "Optional zoom multiplier applied to the captured region (0.25..8.0).",
+        },
+        scaling: {
+          type: "string",
+          enum: ["smooth", "nearest"],
+          description: "Resampling mode: 'smooth' (default) or 'nearest' for crisp pixel/line-art inspection.",
+        },
+        layerName: {
+          type: "string",
+          description: "Optional single layer name to capture instead of full canvas projection.",
+        },
+        frame: {
+          type: "integer",
+          minimum: 0,
+          description: "Optional animation frame number to capture (restores original playhead afterward).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_compare_canvas",
+    description:
+      "Before-and-after visual verification: save a baseline snapshot (action='snapshot_before'), then after edits call action='compare' to get exact pixel diff metrics (changedPixels, changedPercent, diffBoundingBox) plus a labeled Before | After | Diff inline PNG.",
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["create", "delete", "update", "set_active", "duplicate", "merge_down", "create_clipping_group"],
+          enum: ["snapshot_before", "compare", "clear"],
+          description: "Comparison action to perform.",
+        },
+        tag: { type: "string", description: "Snapshot tag name (default 'default'; use '*' with clear to clear all)." },
+        region: {
+          type: "object",
+          description: "Optional crop region { x, y, width, height } in canvas pixels.",
+          properties: {
+            x: { type: "integer" },
+            y: { type: "integer" },
+            width: { type: "integer", minimum: 1 },
+            height: { type: "integer", minimum: 1 },
+          },
+          required: ["x", "y", "width", "height"],
+          additionalProperties: false,
+        },
+        layerName: { type: "string", description: "Optional isolated layer name." },
+        frame: { type: "integer", minimum: 0, description: "Optional animation frame number." },
+        includeDiff: { type: "boolean", description: "Include 3rd Diff highlight panel on compare (default true)." },
+        maxWidth: { type: "integer", minimum: 128, description: "Max composite width in pixels (default 1280)." },
+        outPath: { type: "string", description: "Optional absolute path to save the comparison PNG." },
+        threshold: { type: "integer", minimum: 0, maximum: 255, description: "Per-channel diff sensitivity threshold (default 4)." },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_manage_layer",
+    description:
+      "Manage layers in the active document: create, delete, update, set_active, duplicate, merge_down, create_clipping_group, or reorder (top, bottom, up, down, above, below, and group reparenting). Destructive/structural actions auto-checkpoint unless skipCheckpoint=true.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["create", "delete", "update", "set_active", "duplicate", "merge_down", "create_clipping_group", "reorder"],
           description: "Layer operation to perform.",
         },
         name: { type: "string", description: "Target layer name (or name for new layer)." },
@@ -260,8 +448,21 @@ const TOOLS = [
           type: "string",
           description: "Layer type when creating: 'paintlayer' (default), 'grouplayer', 'vectorlayer', 'filllayer'.",
         },
-        parentName: { type: "string", description: "Optional parent group layer name when creating." },
+        parentName: { type: "string", description: "Optional parent group layer name when creating or reordering (use '__root__' for top-level root)." },
         newName: { type: "string", description: "New name for update/duplicate, or group name for create_clipping_group." },
+        position: {
+          type: "string",
+          enum: ["top", "bottom", "up", "down", "above", "below"],
+          description: "Target stack position when action='reorder'.",
+        },
+        targetLayerName: {
+          type: "string",
+          description: "Sibling reference layer name when action='reorder' with position='above' or 'below'.",
+        },
+        allowKeyframeLoss: {
+          type: "boolean",
+          description: "Explicit confirmation flag if moving an animated layer across parent groups.",
+        },
         visible: { type: "boolean", description: "Visibility flag." },
         opacity: { type: "number", minimum: 0, maximum: 255, description: "Opacity (0-255)." },
         blendingMode: {
@@ -273,8 +474,49 @@ const TOOLS = [
         colorLabel: { type: "integer", minimum: 0, maximum: 8, description: "Krita layer color tag index (0=none, 1-8=colors)." },
         clipLayerName: { type: "string", description: "Name for the clipped paint layer created by create_clipping_group." },
         clipBlendingMode: { type: "string", description: "Optional blending mode for the clipped child layer (e.g. 'multiply')." },
+        skipCheckpoint: { type: "boolean", description: "If true, skip automatic pre-edit .kra checkpoint." },
       },
       required: ["action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_transform_layer",
+    description:
+      "Transform existing paint layer pixels safely with explicit typed arguments: translate, scale, rotate, flipX/flipY around a pivot, on the current frame, a specific frame, or all_keyframes. Auto-checkpoints before transforming.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        layerName: { type: "string", description: "Target paint layer name." },
+        translateX: { type: "number", description: "Horizontal offset in pixels (default 0)." },
+        translateY: { type: "number", description: "Vertical offset in pixels (default 0)." },
+        scaleX: { type: "number", description: "Horizontal scale factor (default 1.0, must be non-zero)." },
+        scaleY: { type: "number", description: "Vertical scale factor (default 1.0, must be non-zero)." },
+        rotate: { type: "number", description: "Clockwise rotation angle in degrees (default 0)." },
+        flipX: { type: "boolean", description: "Mirror horizontally around pivot (default false)." },
+        flipY: { type: "boolean", description: "Mirror vertically around pivot (default false)." },
+        pivot: {
+          anyOf: [
+            { type: "string", enum: ["center"] },
+            { type: "array", items: { type: "number" }, minItems: 2, maxItems: 2 },
+          ],
+          description: "Transform pivot: 'center' (default, center of layer content bounds) or [x, y] canvas coordinates.",
+        },
+        interpolation: {
+          type: "string",
+          enum: ["smooth", "nearest"],
+          description: "Pixel resampling mode: 'smooth' (default) or 'nearest' for pixel art.",
+        },
+        frame: {
+          anyOf: [
+            { type: "string", enum: ["current", "all_keyframes"] },
+            { type: "integer", minimum: 0 },
+          ],
+          description: "Which frame(s) to transform: 'current' (default), a frame number, or 'all_keyframes'.",
+        },
+        skipCheckpoint: { type: "boolean", description: "If true, skip automatic pre-edit .kra checkpoint." },
+      },
+      required: ["layerName"],
       additionalProperties: false,
     },
   },
@@ -486,6 +728,7 @@ const TOOLS = [
           description: "Filter-specific configuration parameters.",
           additionalProperties: true,
         },
+        skipCheckpoint: { type: "boolean", description: "If true, skip automatic pre-edit .kra checkpoint." },
       },
       required: ["filterName"],
       additionalProperties: false,
@@ -494,11 +737,20 @@ const TOOLS = [
   {
     name: "krita_execute_python",
     description:
-      "Execute arbitrary Python code inside Krita's Python environment. Powerful escape hatch for advanced scripting; the code runs with access to Krita's API (e.g. Krita.instance()).",
+      "Opt-in guarded Python escape hatch (requires KRITA_MCP_ENABLE_PYTHON=1 on both server and Krita). Runs AST validation (blocks os/subprocess/socket/open/dunders/QProcess) and requires two-step preview-then-confirm (call once to receive an approvalToken, then re-call with confirmed=true and approvalToken). Prefer typed tools whenever possible.",
     inputSchema: {
       type: "object",
       properties: {
-        code: { type: "string", description: "Python source code to execute inside Krita." },
+        code: { type: "string", description: "Python source code to validate and execute inside Krita." },
+        confirmed: {
+          type: "boolean",
+          description: "Set true alongside approvalToken after reviewing the preview output.",
+        },
+        approvalToken: {
+          type: "string",
+          description: "Single-use approval token returned by the preview step.",
+        },
+        skipCheckpoint: { type: "boolean", description: "If true, skip automatic pre-edit .kra checkpoint." },
       },
       required: ["code"],
       additionalProperties: false,
@@ -519,6 +771,7 @@ const TOOLS = [
           items: { type: "string" },
           description: "Layer names to enable animation on (created as paint layers if missing).",
         },
+        skipCheckpoint: { type: "boolean", description: "If true, skip automatic pre-edit .kra checkpoint." },
       },
       additionalProperties: false,
     },
@@ -538,6 +791,7 @@ const TOOLS = [
           description: "List of QPainter drawing commands for this frame.",
           items: { type: "object", additionalProperties: true },
         },
+        skipCheckpoint: { type: "boolean", description: "If true, skip automatic pre-edit .kra checkpoint." },
       },
       required: ["layerName", "frame", "commands"],
       additionalProperties: false,
@@ -566,6 +820,7 @@ const TOOLS = [
             additionalProperties: false,
           },
         },
+        skipCheckpoint: { type: "boolean", description: "If true, skip automatic pre-edit .kra checkpoint." },
       },
       required: ["layerName", "frames"],
       additionalProperties: false,
@@ -610,6 +865,7 @@ const TOOLS = [
           description: "QPainter commands for the subject being tweened.",
           items: { type: "object", additionalProperties: true },
         },
+        skipCheckpoint: { type: "boolean", description: "If true, skip automatic pre-edit .kra checkpoint." },
       },
       required: ["layerName", "startFrame", "endFrame", "commands"],
       additionalProperties: false,
@@ -618,20 +874,64 @@ const TOOLS = [
   {
     name: "krita_timeline_control",
     description:
-      "Control Krita's 2D animation timeline: jump playhead (set_frame), toggle onion skin on a layer (onion_skin), duplicate/hold a frame (duplicate_frame), or remove a keyframe (remove_keyframe).",
+      "Control Krita's 2D animation timeline and playback: jump playhead (set_frame), inspect status & keyframes (get_status), play/pause/toggle_play/stop, step_next/step_prev, next_keyframe/prev_keyframe, set_playback_range, set_fps, toggle onion_skin, duplicate_frame, or remove_keyframe (auto-checkpoints).",
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["set_frame", "onion_skin", "duplicate_frame", "remove_keyframe"],
-          description: "Timeline action to execute.",
+          enum: [
+            "set_frame",
+            "get_status",
+            "play",
+            "pause",
+            "toggle_play",
+            "stop",
+            "step_next",
+            "step_prev",
+            "next_keyframe",
+            "prev_keyframe",
+            "set_playback_range",
+            "set_fps",
+            "onion_skin",
+            "duplicate_frame",
+            "remove_keyframe",
+          ],
+          description: "Timeline or playback action to execute.",
         },
         frame: { type: "integer", minimum: 0, description: "Target frame number (required for set_frame, optional for duplicate/remove)." },
         layerName: { type: "string", description: "Target layer name (optional; defaults to active layer)." },
         enabled: { type: "boolean", description: "Boolean toggle for onion_skin action (default true)." },
+        startFrame: { type: "integer", minimum: 0, description: "Start frame for set_playback_range." },
+        endFrame: { type: "integer", minimum: 0, description: "End frame for set_playback_range." },
+        fps: { type: "integer", minimum: 1, maximum: 120, description: "Frames per second for set_fps." },
+        skipCheckpoint: { type: "boolean", description: "If true, skip automatic pre-edit .kra checkpoint on remove_keyframe." },
       },
       required: ["action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_contact_sheet",
+    description:
+      "Render a labeled animation contact sheet grid of key frames (with frame numbers and timestamps) and return it inline as a PNG for rapid visual animation review.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        frames: {
+          type: "array",
+          items: { type: "integer", minimum: 0 },
+          description: "Explicit list of frame numbers to include.",
+        },
+        startFrame: { type: "integer", minimum: 0, description: "Start frame when auto-sampling." },
+        endFrame: { type: "integer", minimum: 0, description: "End frame when auto-sampling." },
+        step: { type: "integer", minimum: 1, description: "Optional fixed frame interval when auto-sampling." },
+        maxFrames: { type: "integer", minimum: 1, maximum: 64, description: "Maximum number of frames in the sheet (default 16)." },
+        columns: { type: "integer", minimum: 1, maximum: 12, description: "Grid columns (default 4)." },
+        thumbWidth: { type: "integer", minimum: 64, maximum: 1024, description: "Thumbnail width in pixels (default 320)." },
+        includeLabels: { type: "boolean", description: "Draw frame/time header bars (default true)." },
+        outPath: { type: "string", description: "Optional absolute path to save the contact sheet PNG." },
+      },
       additionalProperties: false,
     },
   },
@@ -657,7 +957,7 @@ const TOOLS = [
   {
     name: "krita_render_animation",
     description:
-      "Render the animation timeline to a numbered PNG frame sequence in outDir, and optionally encode an MP4 (auto-fallback libx264/libopenh264/mpeg4) and/or a high-quality palette-optimized looping GIF via ffmpeg.",
+      "Render the animation timeline to a numbered PNG frame sequence in outDir, and optionally encode MP4/GIF via ffmpeg. Always preserves PNG frames on error/cancel, returns structured status/jobId/paths/errors, and supports async background execution, skipExistingFrames, and encodeOnly recovery.",
     inputSchema: {
       type: "object",
       properties: {
@@ -668,8 +968,44 @@ const TOOLS = [
         exportMp4: { type: "string", description: "Optional output .mp4 file path (uses ffmpeg if available)." },
         exportGif: { type: "string", description: "Optional output .gif file path (palettegen/paletteuse via ffmpeg)." },
         gifWidth: { type: "integer", minimum: 64, description: "Optional width in pixels for the exported GIF (preserves aspect ratio)." },
+        async: {
+          type: "boolean",
+          description: "If true, start rendering in background and return jobId immediately (recommended for >48 frames; poll krita_render_status).",
+        },
+        skipExistingFrames: {
+          type: "boolean",
+          description: "If true, skip frames whose PNG already exists in outDir (resume after cancellation).",
+        },
+        encodeOnly: {
+          type: "boolean",
+          description: "If true, skip Krita frame capture and encode MP4/GIF directly from existing PNGs in outDir.",
+        },
       },
       required: ["outDir"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_render_status",
+    description:
+      "Inspect progress, phase, output paths, and errors of an active or recent animation render job (or list all recent render jobs when jobId is omitted).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        jobId: { type: "string", description: "Optional render job ID returned by krita_render_animation." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_render_cancel",
+    description:
+      "Cancel an active animation render job cleanly (stops frame capture or terminates ffmpeg, preserving all already-rendered PNG frames on disk).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        jobId: { type: "string", description: "Optional render job ID (defaults to active render job)." },
+      },
       additionalProperties: false,
     },
   },
@@ -705,6 +1041,7 @@ const TOOLS = [
           items: { type: "object" },
         },
         smearThreshold: { type: "number", minimum: 0, description: "World pixel speed threshold to auto-paint translucent velocity smear echoes (default 32, 0 disables)." },
+        skipCheckpoint: { type: "boolean", description: "If true, skip automatic pre-edit .kra checkpoint." },
       },
       required: ["bones"],
       additionalProperties: false,
@@ -734,6 +1071,7 @@ const TOOLS = [
         tongueColor: { type: "string", description: "Tongue hex color (default '#E06B7D')." },
         teethColor: { type: "string", description: "Teeth hex color (default '#FFFFFF')." },
         visemeSprites: { type: "object", description: "Optional map of viseme ('X','A'..'H') to PNG file path or QPainter command array." },
+        skipCheckpoint: { type: "boolean", description: "If true, skip automatic pre-edit .kra checkpoint." },
       },
       additionalProperties: false,
     },
@@ -767,6 +1105,7 @@ const TOOLS = [
           description: "Optional 1-frame sakuga impact hits: { frame, style ('bw_flash'|'invert'|'radial_burst'), intensity? }.",
           items: { type: "object" },
         },
+        skipCheckpoint: { type: "boolean", description: "If true, skip automatic pre-edit .kra checkpoint." },
       },
       required: ["planes"],
       additionalProperties: false,
@@ -804,7 +1143,118 @@ const TOOLS = [
         lineArtLayer: { type: "string", description: "Optional line-art layer name for Kyoto Animation colored line tinting (Nuru-sen)." },
         lineTintColor: { type: "string", description: "Hex tint color for lineArtLayer (default '#5A3832')." },
         lineTintStrength: { type: "number", minimum: 0, maximum: 1, description: "Tint opacity 0..1 for lineArtLayer (default 0.45)." },
+        skipCheckpoint: { type: "boolean", description: "If true, skip automatic pre-edit .kra checkpoint." },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_animate_sakuga_fx",
+    description:
+      "Procedural 24fps 2D sakuga elemental & action FX generator: painterly multi-layer lava_wave, cubic-Bezier water_whip tendrils, jagged expanding combustion_ring shockwaves, perspective-scaled fireball_barrage with radial speed lines, and anime speed_lines + combat smear arcs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        effect: {
+          type: "string",
+          enum: ["lava_wave", "water_whip", "combustion_ring", "fireball_barrage", "speed_lines"],
+          description: "Sakuga elemental/action FX preset (default 'lava_wave').",
+        },
+        layerName: { type: "string", description: "Target animated paint layer name (default 'Sakuga_FX')." },
+        startFrame: { type: "integer", minimum: 0, description: "First frame index (default 0)." },
+        endFrame: { type: "integer", minimum: 0, description: "Last frame index (default 48)." },
+        step: { type: "integer", minimum: 1, description: "Frame step (default 1 for 24fps on ones)." },
+        origin: {
+          type: "array",
+          items: { type: "number" },
+          minItems: 2,
+          maxItems: 2,
+          description: "Origin [x, y] in canvas pixels (blast center, whip base, or vanishing point).",
+        },
+        target: {
+          type: "array",
+          items: { type: "number" },
+          minItems: 2,
+          maxItems: 2,
+          description: "Optional target [x, y] for water_whip or speed_lines combat smear arc.",
+        },
+        primaryColor: { type: "string", description: "Optional primary hex color override." },
+        secondaryColor: { type: "string", description: "Optional secondary/midtone hex color override." },
+        coreColor: { type: "string", description: "Optional hot core/highlight hex color override." },
+        intensity: { type: "number", minimum: 0.1, maximum: 2.0, description: "FX intensity multiplier (default 1.0)." },
+        count: { type: "integer", minimum: 1, maximum: 120, description: "Element count (fireballs, rings, embers, line density; default 12)." },
+        seed: { type: "integer", description: "Deterministic RNG seed (default 42)." },
+        skipCheckpoint: { type: "boolean", description: "If true, skip automatic pre-edit .kra checkpoint." },
+      },
+      required: ["effect"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_analyze_reference",
+    description:
+      "Analyze a character/style reference image (or a cropped panel of a multi-view turnaround sheet) to extract exact subject bounds, quantized multi-tone color palette, 20-slice anatomical width profile, and simplified silhouette contour projected into target Krita canvas coordinates. Optionally imports the reference onto a semi-transparent locked underlay layer (00_Reference_Underlay) so characters match the reference instead of looking overly cartoonized.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        imagePath: { type: "string", description: "Absolute path to the reference image (.jpg, .png, etc.)." },
+        region: {
+          type: "array",
+          items: { type: "number" },
+          minItems: 4,
+          maxItems: 4,
+          description: "Optional crop [x, y, w, h] in pixels OR normalized 0..1 coordinates (e.g. [0, 0, 0.5, 0.5] for top-left panel).",
+        },
+        targetRect: {
+          type: "array",
+          items: { type: "number" },
+          minItems: 4,
+          maxItems: 4,
+          description: "Optional target [x, y, w, h] on the active Krita canvas to project landmarks and contours into exact canvas coordinates.",
+        },
+        importUnderlay: {
+          type: "boolean",
+          description: "If true, imports the cropped reference onto a semi-transparent Krita paint layer aligned to targetRect.",
+        },
+        underlayLayerName: { type: "string", description: "Layer name for imported underlay (default '00_Reference_Underlay')." },
+        underlayOpacity: { type: "integer", minimum: 0, maximum: 255, description: "Underlay layer opacity 0-255 (default 90)." },
+        maxColors: { type: "integer", minimum: 2, maximum: 24, description: "Max palette swatches to extract (default 10)." },
+        bgTolerance: { type: "number", minimum: 5, maximum: 120, description: "RGB distance threshold separating subject from background (default 36)." },
+        simplifyEpsilon: { type: "number", minimum: 0.5, maximum: 20, description: "RDP simplification tolerance in target pixels (default 2.5)." },
+      },
+      required: ["imagePath"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_compare_reference",
+    description:
+      "Compare the active Krita drawing (or a specific layer/region) against a reference image. Generates a 3-panel Studio QA comparison image ([Reference | 50% Ghost Overlay | Krita Drawing]) and returns quantitative silhouette IoU and color similarity metrics to catch proportion drift before exporting.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        referencePath: { type: "string", description: "Absolute path to the reference image." },
+        refRegion: {
+          type: "array",
+          items: { type: "number" },
+          minItems: 4,
+          maxItems: 4,
+          description: "Optional reference crop [x, y, w, h] in pixels or normalized 0..1 coordinates.",
+        },
+        canvasRegion: {
+          type: "array",
+          items: { type: "number" },
+          minItems: 4,
+          maxItems: 4,
+          description: "Optional active Krita canvas crop [x, y, w, h] in pixels or normalized 0..1 coordinates.",
+        },
+        layerName: { type: "string", description: "Optional single Krita layer name to compare (defaults to full visible projection)." },
+        outputPath: { type: "string", description: "Optional absolute path to save the 3-panel comparison PNG." },
+        bgTolerance: { type: "number", minimum: 5, maximum: 120, description: "RGB distance threshold separating subject from background (default 36)." },
+        panelWidth: { type: "integer", minimum: 160, maximum: 900, description: "Width of each comparison panel (default 420)." },
+        panelHeight: { type: "integer", minimum: 160, maximum: 1200, description: "Height of each comparison panel (default 560)." },
+      },
+      required: ["referencePath"],
       additionalProperties: false,
     },
   },
@@ -856,22 +1306,71 @@ async function callTool(name, args) {
       return okResult(stringifyResult(r.data));
     }
 
+    case "krita_checkpoint": {
+      const body = pickDefined(a, ["action", "label", "checkpointId", "restoreToPath", "closeCurrent", "keepLast"]);
+      const r = await bridgeRequest("POST", "/project/checkpoint", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_history": {
+      const body = pickDefined(a, ["action", "steps"]);
+      const r = await bridgeRequest("POST", "/project/history", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_validate_project": {
+      const body = pickDefined(a, ["kraPath", "testReopen", "expectedLayers", "expectedFrames", "expectedFiles"]);
+      const r = await bridgeRequest("POST", "/project/validate", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
     case "krita_capture_canvas": {
-      const body = pickDefined(a, ["maxWidth", "outPath"]);
+      const body = pickDefined(a, ["maxWidth", "outPath", "region", "zoom", "scaling", "layerName", "frame"]);
       const r = await bridgeRequest("POST", "/canvas/capture", body);
       if (!r.ok) return errorResult(r.error);
-      const data = r.data && typeof r.data === "object" ? r.data : {};
+      const data = unwrapBridgeData(r);
       const base64Png = data.base64Png || data.base64 || data.pngBase64;
       const meta = {
         path: data.path ?? data.outPath ?? a.outPath ?? null,
         width: data.width ?? null,
         height: data.height ?? null,
+        sourceRegion: data.sourceRegion ?? null,
+        zoom: data.zoom ?? null,
+        scaling: data.scaling ?? null,
+        layerName: data.layerName ?? null,
+        frame: data.frame ?? null,
       };
       const content = [textContent(stringifyResult(meta))];
       if (typeof base64Png === "string" && base64Png.length > 0) {
         content.push({ type: "image", data: base64Png, mimeType: "image/png" });
       } else {
         content.push(textContent("Warning: bridge response did not include base64Png image data."));
+      }
+      return { content };
+    }
+
+    case "krita_compare_canvas": {
+      const body = pickDefined(a, [
+        "action",
+        "tag",
+        "region",
+        "layerName",
+        "frame",
+        "includeDiff",
+        "maxWidth",
+        "outPath",
+        "threshold",
+      ]);
+      const r = await bridgeRequest("POST", "/canvas/compare", body);
+      if (!r.ok) return errorResult(r.error);
+      const d = unwrapBridgeData(r);
+      const { base64Png, ...meta } = d;
+      const content = [textContent(stringifyResult(meta))];
+      if (typeof base64Png === "string" && base64Png.length > 0) {
+        content.push({ type: "image", data: base64Png, mimeType: "image/png" });
       }
       return { content };
     }
@@ -883,6 +1382,9 @@ async function callTool(name, args) {
         "layerType",
         "parentName",
         "newName",
+        "position",
+        "targetLayerName",
+        "allowKeyframeLoss",
         "visible",
         "opacity",
         "blendingMode",
@@ -891,8 +1393,29 @@ async function callTool(name, args) {
         "colorLabel",
         "clipLayerName",
         "clipBlendingMode",
+        "skipCheckpoint",
       ]);
       const r = await bridgeRequest("POST", "/layer/manage", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_transform_layer": {
+      const body = pickDefined(a, [
+        "layerName",
+        "translateX",
+        "translateY",
+        "scaleX",
+        "scaleY",
+        "rotate",
+        "flipX",
+        "flipY",
+        "pivot",
+        "interpolation",
+        "frame",
+        "skipCheckpoint",
+      ]);
+      const r = await bridgeRequest("POST", "/layer/transform", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(r.data));
     }
@@ -1050,35 +1573,40 @@ async function callTool(name, args) {
     }
 
     case "krita_apply_filter": {
-      const body = pickDefined(a, ["layerName", "filterName", "config"]);
+      const body = pickDefined(a, ["layerName", "filterName", "config", "skipCheckpoint"]);
       const r = await bridgeRequest("POST", "/filter/apply", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(r.data));
     }
 
     case "krita_execute_python": {
-      const body = pickDefined(a, ["code"]);
+      if (!PYTHON_ENABLED) {
+        return errorResult(
+          "krita_execute_python is disabled by default for safety. Set KRITA_MCP_ENABLE_PYTHON=1 on both the MCP server and Krita to opt in, or use the typed MCP tools (krita_manage_layer, krita_transform_layer, krita_timeline_control, krita_checkpoint, etc.)."
+        );
+      }
+      const body = pickDefined(a, ["code", "confirmed", "approvalToken", "skipCheckpoint"]);
       const r = await bridgeRequest("POST", "/python/execute", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(r.data));
     }
 
     case "krita_setup_animation": {
-      const body = pickDefined(a, ["fps", "startFrame", "endFrame", "animatedLayers"]);
+      const body = pickDefined(a, ["fps", "startFrame", "endFrame", "animatedLayers", "skipCheckpoint"]);
       const r = await bridgeRequest("POST", "/animation/setup", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(r.data));
     }
 
     case "krita_draw_frame": {
-      const body = pickDefined(a, ["layerName", "frame", "clear", "commands"]);
+      const body = pickDefined(a, ["layerName", "frame", "clear", "commands", "skipCheckpoint"]);
       const r = await bridgeRequest("POST", "/animation/draw_frame", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(r.data));
     }
 
     case "krita_draw_frames_batch": {
-      const body = pickDefined(a, ["layerName", "frames"]);
+      const body = pickDefined(a, ["layerName", "frames", "skipCheckpoint"]);
       const r = await bridgeRequest("POST", "/animation/draw_frames_batch", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(r.data));
@@ -1096,6 +1624,7 @@ async function callTool(name, args) {
         "to",
         "clear",
         "commands",
+        "skipCheckpoint",
       ]);
       const r = await bridgeRequest("POST", "/animation/tween", body);
       if (!r.ok) return errorResult(r.error);
@@ -1103,10 +1632,33 @@ async function callTool(name, args) {
     }
 
     case "krita_timeline_control": {
-      const body = pickDefined(a, ["action", "frame", "layerName", "enabled"]);
+      const body = pickDefined(a, ["action", "frame", "layerName", "enabled", "startFrame", "endFrame", "fps", "skipCheckpoint"]);
       const r = await bridgeRequest("POST", "/animation/timeline", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_contact_sheet": {
+      const body = pickDefined(a, [
+        "frames",
+        "startFrame",
+        "endFrame",
+        "step",
+        "maxFrames",
+        "columns",
+        "thumbWidth",
+        "includeLabels",
+        "outPath",
+      ]);
+      const r = await bridgeRequest("POST", "/animation/contact_sheet", body);
+      if (!r.ok) return errorResult(r.error);
+      const d = unwrapBridgeData(r);
+      const { base64Png, ...meta } = d;
+      const content = [textContent(stringifyResult(meta))];
+      if (typeof base64Png === "string" && base64Png.length > 0) {
+        content.push({ type: "image", data: base64Png, mimeType: "image/png" });
+      }
+      return { content };
     }
 
     case "krita_export_spritesheet": {
@@ -1133,8 +1685,25 @@ async function callTool(name, args) {
         "exportMp4",
         "exportGif",
         "gifWidth",
+        "async",
+        "skipExistingFrames",
+        "encodeOnly",
       ]);
       const r = await bridgeRequest("POST", "/animation/render", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_render_status": {
+      const q = a.jobId ? `?jobId=${encodeURIComponent(String(a.jobId))}` : "";
+      const r = await bridgeRequest("GET", `/animation/render/status${q}`);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_render_cancel": {
+      const body = pickDefined(a, ["jobId"]);
+      const r = await bridgeRequest("POST", "/animation/render/cancel", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(r.data));
     }
@@ -1150,6 +1719,7 @@ async function callTool(name, args) {
         "clothChains",
         "keyframes",
         "smearThreshold",
+        "skipCheckpoint",
       ]);
       const r = await bridgeRequest("POST", "/animation/rig", body);
       if (!r.ok) return errorResult(r.error);
@@ -1175,6 +1745,7 @@ async function callTool(name, args) {
         "tongueColor",
         "teethColor",
         "visemeSprites",
+        "skipCheckpoint",
       ]);
       const r = await bridgeRequest("POST", "/animation/lipsync", body);
       if (!r.ok) return errorResult(r.error);
@@ -1191,6 +1762,7 @@ async function callTool(name, args) {
         "keyframes",
         "particles",
         "impactFrames",
+        "skipCheckpoint",
       ]);
       const r = await bridgeRequest("POST", "/animation/camera", body);
       if (!r.ok) return errorResult(r.error);
@@ -1212,10 +1784,76 @@ async function callTool(name, args) {
         "lineArtLayer",
         "lineTintColor",
         "lineTintStrength",
+        "skipCheckpoint",
       ]);
       const r = await bridgeRequest("POST", "/canvas/style_preset", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_animate_sakuga_fx": {
+      const body = pickDefined(a, [
+        "effect",
+        "layerName",
+        "startFrame",
+        "endFrame",
+        "step",
+        "origin",
+        "target",
+        "primaryColor",
+        "secondaryColor",
+        "coreColor",
+        "intensity",
+        "count",
+        "seed",
+        "skipCheckpoint",
+      ]);
+      const r = await bridgeRequest("POST", "/animation/sakuga_fx", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_analyze_reference": {
+      const body = pickDefined(a, [
+        "imagePath",
+        "region",
+        "targetRect",
+        "importUnderlay",
+        "underlayLayerName",
+        "underlayOpacity",
+        "maxColors",
+        "bgTolerance",
+        "simplifyEpsilon",
+      ]);
+      const r = await bridgeRequest("POST", "/reference/analyze", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(unwrapBridgeData(r)));
+    }
+
+    case "krita_compare_reference": {
+      const body = pickDefined(a, [
+        "referencePath",
+        "refRegion",
+        "canvasRegion",
+        "layerName",
+        "outputPath",
+        "bgTolerance",
+        "panelWidth",
+        "panelHeight",
+      ]);
+      const r = await bridgeRequest("POST", "/reference/compare", body);
+      if (!r.ok) return errorResult(r.error);
+      const d = unwrapBridgeData(r);
+      const content = [textContent(stringifyResult(d))];
+      if (d && typeof d.path === "string" && fs.existsSync(d.path)) {
+        try {
+          const b64 = fs.readFileSync(d.path).toString("base64");
+          content.push({ type: "image", data: b64, mimeType: "image/png" });
+        } catch {
+          // Non-fatal if image read fails
+        }
+      }
+      return { content };
     }
 
     default:
@@ -1305,7 +1943,7 @@ async function handleMessage(msg) {
       }
 
       case "tools/list": {
-        sendResult(id, { tools: TOOLS });
+        sendResult(id, { tools: getActiveTools() });
         return;
       }
 

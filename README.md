@@ -47,35 +47,43 @@ A **zero-dependency Node.js MCP (Model Context Protocol) server**, **Qt main-thr
 
 ---
 
-## Available MCP Tools (29) & Reference Resources (5)
+## Available MCP Tools (36 default / 37 with opt-in Python) & Reference Resources (5)
 
 | Category | Tool | Purpose |
 | --- | --- | --- |
-| **Scene & Vision** | `krita_health` | Check Krita version, bridge status, and active document |
+| **Safety & QA** | `krita_checkpoint` | Save, list, non-destructively restore, or prune versioned `.kra` checkpoints (`%LOCALAPPDATA%/krita-mcp/checkpoints/` or `~/.krita-mcp/checkpoints/`) |
+| | `krita_history` | Run `undo`, `redo`, or inspect undo/redo `status` (with checkpoint rollback guidance) |
+| | `krita_validate_project` | Post-edit validation: active doc, `.kra` ZIP + optional headless `testReopen`, expected layers, keyframes, and exported files |
+| | `krita_compare_canvas` | Before/after visual verification: `snapshot_before` + `compare` with pixel diff metrics and labeled Before \| After \| Diff PNG |
+| **Scene & Vision** | `krita_health` | Check Krita version, bridge version, Python opt-in state, active render job, and checkpoint count |
 | | `krita_get_scene` | Inspect document dimensions and recursive layer tree |
 | | `krita_create_document` | Create a new canvas with custom size, DPI, color model, and background |
 | | `krita_open_document` | Open an existing `.kra`, `.png`, or `.psd` document |
 | | `krita_export_scene` | Export flattened `.png`/`.jpg`/`.psd` or save layered `.kra` |
-| | `krita_capture_canvas` | Capture a scaled PNG preview and return it inline as an MCP image |
+| | `krita_capture_canvas` | Capture full canvas, cropped `region` with `zoom` (`smooth`/`nearest`), single `layerName`, or specific `frame` inline as PNG |
 | | `krita_check_silhouette` | Inline visual QA returning horizontal mirror (`M`) and/or black silhouette preview |
-| **Layers, Masks & FX** | `krita_manage_layer` | Create, update, delete, duplicate, merge down, `create_clipping_group` (Inherit Alpha), set `alphaLock` & `colorLabel` |
+| **Layers, Masks & FX** | `krita_manage_layer` | Create, update, delete, duplicate, merge down, `create_clipping_group`, and `reorder` (`top`/`bottom`/`up`/`down`/`above`/`below` + reparent) |
+| | `krita_transform_layer` | Typed pixel transform: translate, scale, rotate, flipX/Y around pivot on `current`, specific frame, or `all_keyframes` (auto-checkpoints) |
 | | `krita_add_mask` | Attach non-destructive `transparencymask` (paintable via `QPainter`) or `filtermask` to any layer/group |
 | | `krita_import_image` | Import external PNG/JPG assets (e.g. Blender renders, textures) as positioned layers |
 | | `krita_extract_sprite` | Crop pose from a reference sheet, flood-fill key out backdrop (keeping white eyes/teeth!), auto-trim to transparent RGBA PNG |
 | | `krita_composite_grade` | Studio lighting wash, cinematic vignette, subtle film grain, and background Depth-of-Field Gaussian blur |
-| | `krita_apply_filter` | Apply Krita filters (`gaussian blur`, `hsvadjustment`, `levels`, `sharpen`, etc.) |
+| | `krita_apply_filter` | Apply Krita filters (`gaussian blur`, `hsvadjustment`, `levels`, `sharpen`, etc.) with auto-checkpoint |
 | **Drawing** | `krita_draw_svg` | Inject crisp, editable SVG markup onto vector layers |
 | | `krita_draw_raster` | Draw anti-aliased fills, gradients, shapes, Bezier `path`, **cached bitmap `image` sprites**, text, and transforms |
 | | `krita_draw_symmetric` | Mirror (`mirror_x`, `mirror_y`, `mirror_xy`), `radial`, or `snowflake` symmetric drawing |
 | | `krita_tile_pattern` | Seamless wrap-around tiling across all 9 edge offsets + optional inline NxN tile QA preview |
-| | `krita_execute_python` | Run custom Krita Python scripts (`Krita`, `app`, `doc`, `QtCore`, `QtGui`, `QtWidgets`) |
+| | `krita_execute_python` *(opt-in)* | Disabled by default (`KRITA_MCP_ENABLE_PYTHON=1`); preview-then-confirm token + AST/safe-Qt guardrails |
 | **2D Animation** | `krita_setup_animation` | Configure FPS, clip start/end range, and enable animation on paint layers |
 | | `krita_draw_frame` | Create/select keyframe `N` and paint anti-aliased `QPainter` commands |
 | | `krita_draw_frames_batch` | Draw multiple keyframes in one round-trip (up to 10× faster loops) |
 | | `krita_tween_frames` | Automated 2D tweening with easing (`linear`, `ease_in`, `ease_out`, `ease_in_out`, `overshoot`, `bounce`) + animating on twos (`step: 2`) |
-| | `krita_timeline_control` | Scrub playhead (`set_frame`), toggle `onion_skin`, `duplicate_frame`, or `remove_keyframe` |
+| | `krita_timeline_control` | Playhead (`set_frame`, `step_next/prev`, `next/prev_keyframe`), playback (`play`, `pause`, `toggle_play`, `stop`, `set_playback_range`, `set_fps`, `get_status`), `onion_skin`, `duplicate_frame`, `remove_keyframe` |
+| | `krita_contact_sheet` | Render a labeled animation contact sheet grid of key frames inline as PNG |
 | | `krita_export_spritesheet` | Stitch animation frames into a PNG sprite sheet (strip/grid) + JSON metadata |
-| | `krita_render_animation` | Render numbered PNG frames + optional MP4 (`libx264`/`libopenh264`/`mpeg4`) & palette-optimized GIF |
+| | `krita_render_animation` | Render numbered PNG frames (always preserved on error/cancel) + optional MP4/GIF, with `async`, `skipExistingFrames`, and `encodeOnly` recovery |
+| | `krita_render_status` | Poll progress, phase, output paths, and errors of active/recent render jobs |
+| | `krita_render_cancel` | Cancel an active render job cleanly while preserving rendered PNG frames |
 | **Studio Rigging & FX** | `krita_animate_rig` | Hierarchical 2D cutout skeleton, 2-bone IK, **Verlet cloth/cape/hair physics**, volume-preserving squash/stretch, lag follow-through, moving holds, slot swaps, and velocity smears |
 | | `krita_lipsync_audio` | Zero-dependency WAV/script analyzer producing **Preston Blair / Rhubarb 9-viseme (`X, A–H`)** lip-sync cues + direct anime/cartoon mouth rendering with 1-frame lead |
 | | `krita_animate_camera` | Multi-plane 2.5D parallax camera with rack-focus DoF blur, trauma shake, KyoAni atmospheric particles + **ballistic impact debris**, and **sakuga impact frames** |

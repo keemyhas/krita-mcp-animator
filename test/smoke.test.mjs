@@ -8,8 +8,13 @@ const rootDir = path.resolve(__dirname, "..");
 const serverPath = path.join(rootDir, "server.mjs");
 const setupPath = path.join(rootDir, "setup.mjs");
 const bridgePath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "bridge.py");
+const safetyPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "safety.py");
+const layerAnimPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "layer_anim_ops.py");
+const visualQaPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "visual_qa.py");
+const renderJobsPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "render_jobs.py");
 const studioRigPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "studio_rig.py");
 const studioCompPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "studio_comp.py");
+const sakugaFxPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "sakuga_fx.py");
 
 // 1. Node syntax check + setup dry-run check
 execFileSync(process.execPath, ["--check", serverPath], { stdio: "inherit" });
@@ -22,8 +27,12 @@ console.log("[PASS] server.mjs & setup.mjs syntax + --setup --dry-run valid");
 let pyChecked = false;
 for (const pyBin of ["python3", "python"]) {
   try {
-    execFileSync(pyBin, ["-m", "py_compile", bridgePath, studioRigPath, studioCompPath], { stdio: "pipe" });
-    console.log(`[PASS] bridge.py, studio_rig.py & studio_comp.py syntax valid (${pyBin})`);
+    execFileSync(
+      pyBin,
+      ["-m", "py_compile", bridgePath, safetyPath, layerAnimPath, visualQaPath, renderJobsPath, studioRigPath, studioCompPath, sakugaFxPath],
+      { stdio: "pipe" }
+    );
+    console.log(`[PASS] all 8 Krita bridge Python modules syntax valid (${pyBin})`);
     pyChecked = true;
     break;
   } catch {
@@ -35,9 +44,11 @@ if (!pyChecked) {
 }
 
 // 3. Live MCP JSON-RPC stdio handshake & tool schema check
+const procEnv = { ...process.env, KRITA_BRIDGE_URL: "http://127.0.0.1:59999" };
+delete procEnv.KRITA_MCP_ENABLE_PYTHON;
 const proc = spawn(process.execPath, [serverPath], {
   stdio: ["pipe", "pipe", "pipe"],
-  env: { ...process.env, KRITA_BRIDGE_URL: "http://127.0.0.1:59999" },
+  env: procEnv,
 });
 
 let stdoutBuf = "";
@@ -82,7 +93,7 @@ assert.equal(responses[0].result.serverInfo.name, "krita-mcp-animator");
 assert.deepEqual(responses[1].result, {});
 
 const tools = responses[2].result.tools;
-assert.equal(tools.length, 29, `Expected 29 MCP tools, got ${tools.length}`);
+assert.equal(tools.length, 39, `Expected 39 default MCP tools (Python opt-in hidden), got ${tools.length}`);
 
 const expectedTools = [
   "krita_health",
@@ -90,8 +101,13 @@ const expectedTools = [
   "krita_create_document",
   "krita_open_document",
   "krita_export_scene",
+  "krita_checkpoint",
+  "krita_history",
+  "krita_validate_project",
   "krita_capture_canvas",
+  "krita_compare_canvas",
   "krita_manage_layer",
+  "krita_transform_layer",
   "krita_add_mask",
   "krita_check_silhouette",
   "krita_import_image",
@@ -102,27 +118,33 @@ const expectedTools = [
   "krita_draw_symmetric",
   "krita_tile_pattern",
   "krita_apply_filter",
-  "krita_execute_python",
   "krita_setup_animation",
   "krita_draw_frame",
   "krita_draw_frames_batch",
   "krita_tween_frames",
   "krita_timeline_control",
+  "krita_contact_sheet",
   "krita_export_spritesheet",
   "krita_render_animation",
+  "krita_render_status",
+  "krita_render_cancel",
   "krita_animate_rig",
   "krita_lipsync_audio",
   "krita_animate_camera",
   "krita_apply_style_preset",
+  "krita_animate_sakuga_fx",
+  "krita_analyze_reference",
+  "krita_compare_reference",
 ];
 
 const toolNames = new Set(tools.map((t) => t.name));
+assert.ok(!toolNames.has("krita_execute_python"), "krita_execute_python must be hidden by default");
 for (const expected of expectedTools) {
   assert.ok(toolNames.has(expected), `Missing MCP tool: ${expected}`);
 }
 
 const resources = responses[3].result.resources;
-assert.equal(resources.length, 5, `Expected 5 MCP resources, got ${resources.length}`);
+assert.equal(resources.length, 8, `Expected 8 MCP resources, got ${resources.length}`);
 const readText = responses[4].result.contents?.[0]?.text || "";
 assert.ok(readText.includes("Preston Blair"), "Reference resource content did not load expected markdown");
 

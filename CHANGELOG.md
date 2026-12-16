@@ -2,6 +2,21 @@
 
 All notable changes to `krita-mcp-animator` are documented here.
 
+## [1.5.1] - 2026-12-16
+
+### Added
+- **Reference-Locked Character Creation & Tapered Ink (`style_reference.py`, `bridge.py`):**
+  - Added `krita_analyze_reference` (`POST /reference/analyze`) to extract exact subject bounds, quantized multi-tone palettes, 20-slice anatomical width profiles, and simplified silhouette contours projected into Krita canvas coordinates (with optional `00_Reference_Underlay` import).
+  - Added `krita_compare_reference` (`POST /reference/compare`) to render a 3-panel Studio QA comparison (`[Reference | 50% Ghost Overlay | Krita Drawing]`) with silhouette IoU and color similarity metrics.
+  - Added `tapered_path`, `clip_path`, and `clear_clip` commands in `krita_draw_raster` for Catmull-Rom variable-width calligraphic ink ribbons and shadow-weighted silhouettes.
+- **Sakuga Action FX (`sakuga_fx.py`):**
+  - Added `krita_animate_sakuga_fx` (`POST /animation/sakuga_fx`) for frame-by-frame elemental FX, speed lines, and combat smears.
+- **Safety, Visual QA, Off-Thread Render Jobs & Animation Craft References:**
+  - Added `safety.py`, `visual_qa.py`, `render_jobs.py`, `layer_anim_ops.py`, plus `animation-director.md`, `sakuga-action-pipeline.md`, and `style-painter-turnarounds.md` craft playbooks.
+- **Local-First Asset Workflow (`SKILL.md`):**
+  - Standardized `assets/characters/`, `assets/environments/`, `scenes/`, and `Output/` production pipeline.
+
+
 ## [1.4.5] - 2026-12-16
 
 ### Improved
