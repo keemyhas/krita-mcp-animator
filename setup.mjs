@@ -13,6 +13,7 @@
  */
 
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -164,6 +165,37 @@ async function runCheck() {
     bridgeHealth = null;
   }
 
+  // Freshness guard: installed plugin copy must match repo sources, and the
+  // expected MCP tool counts are derived from server.mjs itself. (Stale
+  // plugin/registry copies fail silently otherwise - hit repeatedly in prod.)
+  const hashFile = (p) => createHash("sha256").update(fs.readFileSync(p)).digest("hex");
+  const stalePluginFiles = [];
+  const missingPluginFiles = [];
+  const srcDir = path.join(__dirname, "krita_plugin", "krita_mcp_bridge");
+  const dstDir = path.join(pykritaDir, "krita_mcp_bridge");
+  if (fs.existsSync(srcDir)) {
+    for (const f of fs.readdirSync(srcDir)) {
+      if (!f.endsWith(".py")) continue;
+      const dst = path.join(dstDir, f);
+      if (!fs.existsSync(dst)) missingPluginFiles.push(f);
+      else if (hashFile(path.join(srcDir, f)) !== hashFile(dst)) stalePluginFiles.push(f);
+    }
+  }
+  const pluginFresh = pluginInstalled && stalePluginFiles.length === 0 && missingPluginFiles.length === 0;
+  let expectedToolsDefault = null;
+  let expectedToolsWithPython = null;
+  try {
+    const src = fs.readFileSync(path.join(__dirname, "server.mjs"), "utf8");
+    const total = (src.match(/name: "krita_/g) || []).length;
+    if (total > 0) {
+      expectedToolsWithPython = total;
+      expectedToolsDefault = total - 1; // opt-in python tool hidden by default
+    }
+  } catch {
+    expectedToolsDefault = null;
+    expectedToolsWithPython = null;
+  }
+
   console.log(
     JSON.stringify(
       {
@@ -173,6 +205,13 @@ async function runCheck() {
         pykritaDir,
         pluginEnabledInKritarc: pluginEnabled,
         ffmpegAvailable: ffmpegOk,
+        pluginFresh,
+        stalePluginFiles,
+        missingPluginFiles,
+        expectedToolsDefault,
+        expectedToolsWithPython,
+        registryNote:
+          "MCP clients cache the tool list at session start; if your client shows fewer tools than expected, restart the client session. Plugin code loads at Krita start; if stalePluginFiles is non-empty, reinstall the plugin and restart Krita.",
         liveBridge: bridgeHealth || "not_running (launch or restart Krita)",
       },
       null,

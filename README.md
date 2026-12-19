@@ -88,6 +88,21 @@ A **zero-dependency Node.js MCP (Model Context Protocol) server**, **Qt main-thr
 | | `krita_lipsync_audio` | Zero-dependency WAV/script analyzer producing **Preston Blair / Rhubarb 9-viseme (`X, A–H`)** lip-sync cues + direct anime/cartoon mouth rendering with 1-frame lead |
 | | `krita_animate_camera` | Multi-plane 2.5D parallax camera with rack-focus DoF blur, trauma shake, KyoAni atmospheric particles + **ballistic impact debris**, and **sakuga impact frames** |
 | | `krita_apply_style_preset` | 7 studio *Satsuei* presets (`anime_cel`, `ghibli_painterly`, `western_tv_cutout`, `spiderverse_comic`, `noir_ink`, `retro_vhs_90s`, `realistic_lighting`) with bloom, halation, volumetric god-rays, directional 2D rim light & colored line art |
+| **Studio Pipeline** | `krita_ingest_storyboard` | Panels + script (files or live Storyboard Docker) → `shot_manifest.json`, X-sheet cadences, dialogue/timing, and a timed animatic |
+| | `krita_create_shot` | Numbered shot scaffold: overscan canvas, exact 00–99 layer hierarchy, real File Layers / Transform Masks / Colorize Mask, palette swatches |
+| | `krita_trace_reference_layers` | 1:1 decomposition of a reference (ink + palette flats + closed vector shapes) into editable layers; writes the SHA-256 lock manifest |
+| | `krita_analyze_reference` | Decompose a reference image into ink edges + palette regions without writing layers |
+| | `krita_compare_reference` | Gate metrics vs the locked reference (`inkEdgeF1`, IoU incl. subRegions) + tamper detection; render/export enforce the lock |
+| | `krita_colorize_fill` | Ink-barrier segmentation fill snapped to the traced palette, grown under the ink |
+| | `krita_animate_sakuga_fx` | Impact/speed-line/distortion FX passes for action beats |
+| | `krita_inbetween` | ffmpeg `minterpolate` in-betweens between held keys, keys preserved exactly (X-sheet cadence 1s/2s/3s) |
+| | `krita_export_passes` | Async multi-pass export (BG/CHAR/FX solos, state restore, `pass_manifest.json`; 16-bit PNG or EXR companions) |
+| | `krita_composite_passes` | ffmpeg pass compositor: BG DoF, masked shadow/rim, light wrap, clip-first bloom, FG blur, grain, voice-ducked music |
+| | `krita_build_review_page` | Static HTML approvals page from manifests (panels, TC ranges, cadences, pass status) — no Krita needed to review |
+| | `krita_export_edl` | CMX3600 EDL from the shot manifest for Resolve/Premiere conform |
+| | `krita_build_blender_comp` | Blender `.blend` compositor graph from passes (full on 4.x; Mix stages skipped with reasons on 5.x — ffmpeg comp is the reference path) |
+| | `krita_render_headless` | CLI render farm (GUI Krita must be closed — profile lock); concurrency pool + partial-crash reporting |
+| | `krita_crop_layers` | Memory hygiene: crop paint layers to content bounds (checkpoint-first, destructive pixels reported) |
 
 ### Built-in MCP Reference Resources (`resources/list`, `resources/read`)
 - `krita://reference/game-asset-pipeline` — Concept → Block (2× res) → Refine → Polish, 3 lighting essentials, fill/brush setup
@@ -200,7 +215,7 @@ node examples/artist-at-desk.mjs
 
 Explore the [Krita MCP Animator listing on Glama](https://glama.ai/mcp/servers/keemyhas/krita-mcp-animator) to:
 
-- Browse all 29 MCP tools, 5 native craft reference resources, and server quality metrics
+- Browse all 51 MCP tools (52 with opt-in Python), 8 native craft reference resources, and server quality metrics
 - Inspect capabilities online with Glama's [MCP Inspector](https://glama.ai/mcp/inspector) before installing locally
 
 ---

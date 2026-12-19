@@ -6,10 +6,13 @@ Uses only PyQt5 (bundled in Krita) + Python stdlib so it works out of the box
 with zero extra pip dependencies.
 """
 
+import hashlib
+import json
 import math
 import os
 import tempfile
 from collections import deque
+from datetime import datetime, timezone
 from PyQt5.QtCore import Qt, QRect, QRectF, QPointF
 from PyQt5.QtGui import QImage, QPainter, QColor, QPen, QFont
 
@@ -202,6 +205,14 @@ def _rdp_simplify(pts, eps):
         right = _rdp_simplify(pts[idx:], eps)
         return left[:-1] + right
     return [pts[0], pts[-1]]
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(str(path), "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def analyze_reference(doc, payload, write_qimage_to_layer_fn=None):
@@ -545,6 +556,55 @@ def compare_reference(doc, payload, layer_to_qimage_fn=None):
     }
     if sub_results:
         out["subRegions"] = sub_results
+
+    # Locked 1:1 gate (S1): evaluate thresholds and persist QA into the asset
+    # manifest when manifestPath is supplied. Gate is re-evaluated from stored
+    # metrics by validate/render, so this file is the lock record.
+    gate_thresholds = {
+        "minInkF1": float(payload.get("minInkF1", 0.90)),
+        "minIoU": float(payload.get("minIoU", 0.92)),
+    }
+    gate_passed = iou >= gate_thresholds["minIoU"] and ink_f1 >= gate_thresholds["minInkF1"]
+    for _metrics in sub_results.values():
+        if _metrics.get("inkEdgeF1", 0) < gate_thresholds["minInkF1"]:
+            gate_passed = False
+        if _metrics.get("silhouetteIoU", 0) < gate_thresholds["minIoU"]:
+            gate_passed = False
+    out["referenceGate"] = {"passed": bool(gate_passed), "thresholds": gate_thresholds}
+
+    manifest_path = payload.get("manifestPath")
+    if manifest_path:
+        manifest = {}
+        if os.path.isfile(str(manifest_path)):
+            try:
+                with open(str(manifest_path), "r", encoding="utf-8") as fh:
+                    loaded = json.load(fh)
+                if isinstance(loaded, dict):
+                    manifest = loaded
+            except Exception:
+                manifest = {}
+        manifest.update({
+            "version": 1,
+            "locked": True,
+            "referencePath": ref_path,
+            "referenceSha256": _sha256_file(ref_path),
+            "thresholds": gate_thresholds,
+            "qa": {
+                "silhouetteIoU": round(iou, 4),
+                "inkEdgeF1": round(ink_f1, 4),
+                "colorSimilarity": round(color_sim, 4),
+                "meanDeltaRGB": round(mean_rgb_delta, 2),
+                "subRegions": sub_results,
+            },
+            "passed": bool(gate_passed),
+            "updatedAt": datetime.now(timezone.utc).isoformat(),
+        })
+        parent = os.path.dirname(os.path.abspath(str(manifest_path)))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(str(manifest_path), "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, indent=2)
+        out["referenceGate"]["manifestPath"] = str(manifest_path)
     return out
 
 
@@ -731,8 +791,10 @@ def decompose_reference_layers(doc, payload, write_qimage_to_layer_fn=None):
     crop_rect = _resolve_region(src.width(), src.height(), payload.get("region"))
     cropped = src.copy(crop_rect)
 
-    # Upscale/normalize to crisp working size (max 680px) for fast <300ms decomposition
-    max_dim = int(_clamp(float(payload.get("workMaxDim", 640)), 240, 900))
+    # Locked 1:1 decomposition at (near) full reference resolution. Default
+    # tracks the source size; cap raised 900 -> 2048 (one-time asset build).
+    _src_max = max(cropped.width(), cropped.height(), 1)
+    max_dim = int(_clamp(float(payload.get("workMaxDim", _src_max)), 240, 2048))
     work_scale = min(2.0, max_dim / float(max(cropped.width(), cropped.height(), 1)))
     work_w = max(32, int(round(cropped.width() * work_scale)))
     work_h = max(32, int(round(cropped.height() * work_scale)))
@@ -828,6 +890,7 @@ def decompose_reference_layers(doc, payload, write_qimage_to_layer_fn=None):
     base_buf = bytearray(total * 4)
     shade_buf = bytearray(total * 4)
     spec_buf = bytearray(total * 4)
+    palette_idx = bytearray(total)  # C2: per-pixel palette index for closed-shape tracing
 
     for i in range(total):
         sa = subj_alpha[i]
@@ -838,12 +901,15 @@ def decompose_reference_layers(doc, payload, write_qimage_to_layer_fn=None):
 
         # Snap to nearest non-ink palette color for crisp Base Flats
         best_c = non_ink_palette[0]
+        best_i = 0
         best_d = 1e9
-        for pc in non_ink_palette:
+        for _ci, pc in enumerate(non_ink_palette):
             d = (cr - pc[0]) * (cr - pc[0]) + (cg - pc[1]) * (cg - pc[1]) + (cb - pc[2]) * (cb - pc[2])
             if d < best_d:
                 best_d = d
                 best_c = pc
+                best_i = _ci
+        palette_idx[i] = best_i
 
         br, bg_c, bb = best_c
         base_buf[o] = br
@@ -924,7 +990,7 @@ def decompose_reference_layers(doc, payload, write_qimage_to_layer_fn=None):
             created_layers.append(layer.name())
 
     vector_paths = None
-    if bool(payload.get("emitVectorPaths", False)):
+    if bool(payload.get("emitVectorPaths", True)):
         ink_bin = bytearray(sw * sh)
         for ry in range(sh):
             src_row = (min_y + ry) * w + min_x
@@ -945,13 +1011,207 @@ def decompose_reference_layers(doc, payload, write_qimage_to_layer_fn=None):
         doc.refreshProjection()
         doc.waitForDone()
 
+    # C2: closed-shape vector tracing per palette region (+ ink), projected
+    # into target canvas coordinates. The bridge handler turns these into
+    # editable vector layers; paths here are FULL fidelity (handler truncates
+    # only the HTTP response copy).
+    vector_shapes = None
+    if bool(payload.get("emitClosedShapes", True)):
+        try:
+            try:
+                from .curve_ops import contours_to_svg_paths
+            except Exception:
+                from curve_ops import contours_to_svg_paths  # type: ignore
+            _tol = float(payload.get("shapeSimplifyTol", 1.5))
+            _smooth = int(payload.get("shapeSmoothIterations", 1))
+            _origin = (off_x - min_x * s_fit, off_y - min_y * s_fit)
+            vector_shapes = []
+            _masks = [bytearray(total) for _ in non_ink_palette]
+            _ink_mask = bytearray(total)
+            for _i in range(total):
+                if subj_alpha[_i]:
+                    _masks[palette_idx[_i]][_i] = 1
+                    if ink_alpha[_i] >= 96:
+                        _ink_mask[_i] = 1
+            for _ci, _rgb in enumerate(non_ink_palette):
+                _paths = contours_to_svg_paths(_masks[_ci], w, h, origin=_origin,
+                                               scale=s_fit, tolerance=_tol,
+                                               smooth_iterations=_smooth)
+                if _paths:
+                    vector_shapes.append({
+                        "color": _hex(_rgb), "paths": _paths,
+                        "pathCount": len(_paths),
+                        "pointCount": sum(p.count("L") + 1 for p in _paths),
+                    })
+            _ink_paths = contours_to_svg_paths(_ink_mask, w, h, origin=_origin,
+                                               scale=s_fit, tolerance=_tol,
+                                               smooth_iterations=_smooth)
+            if _ink_paths:
+                vector_shapes.append({
+                    "color": _hex(ink_swatch), "paths": _ink_paths,
+                    "pathCount": len(_ink_paths),
+                    "pointCount": sum(p.count("L") + 1 for p in _ink_paths),
+                })
+        except Exception:
+            vector_shapes = None
+
+    locked_palette = [sw["hex"] for sw in palette]
     out = {
         "layersCreated": created_layers,
         "projectedTargetBounds": {"x": round(off_x, 1), "y": round(off_y, 1), "w": round(fit_w, 1), "h": round(fit_h, 1)},
         "inkColor": _hex(ink_swatch),
         "paletteCount": len(non_ink_palette),
+        "palette": palette,
+        "lockedPalette": locked_palette,
+        "workSize": {"w": w, "h": h},
+        "sourceSize": {"w": src.width(), "h": src.height()},
     }
     if vector_paths is not None:
         out["vectorPolylineCount"] = len(vector_paths)
         out["vectorPolylines"] = vector_paths[:200]
+    if vector_shapes is not None:
+        out["vectorShapes"] = vector_shapes
+
+    manifest_path = payload.get("manifestPath")
+    if manifest_path:
+        manifest = {
+            "version": 1,
+            "locked": True,
+            "asset": str(payload.get("layerPrefix") or os.path.splitext(os.path.basename(str(image_path)))[0]),
+            "referencePath": str(image_path),
+            "referenceSha256": _sha256_file(image_path),
+            "palette": palette,
+            "lockedPalette": locked_palette,
+            "inkColor": _hex(ink_swatch),
+            "layersCreated": created_layers,
+            "thresholds": {
+                "minInkF1": float(payload.get("minInkF1", 0.90)),
+                "minIoU": float(payload.get("minIoU", 0.92)),
+            },
+            "qa": None,
+            "passed": False,
+            "note": "Run krita_compare_reference with the same manifestPath to record QA and lock the 1:1 gate.",
+        }
+        parent = os.path.dirname(os.path.abspath(str(manifest_path)))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(str(manifest_path), "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, indent=2)
+        out["manifestPath"] = str(manifest_path)
+        out["manifestWritten"] = True
     return out
+
+
+# ---------------------------------------------------------------------------
+# P3: Colorize fill - palette-snapped region fills tucked under ink lines.
+# Segmentation core lives in fill_ops.py (pure, unit-tested); this wrapper
+# only bridges QImage <-> flat buffers and paints the result layer.
+# ---------------------------------------------------------------------------
+
+def _parse_hex_color(s):
+    s = str(s).lstrip("#")
+    if len(s) == 3:
+        s = "".join(c * 2 for c in s)
+    if len(s) != 6:
+        raise ValueError("palette color must be #RGB or #RRGGBB, got %r" % s)
+    return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+
+
+def colorize_fill(doc, payload, layer_to_qimage_fn=None, write_qimage_to_layer_fn=None):
+    """Segment a line-art/color-sketch source by its ink barriers and fill
+    each enclosed region with its mean color snapped to `palette` (if given),
+    grown `growPx` (default 2) under the ink. Exterior (border-touching)
+    regions are left transparent unless fillBackground is true.
+    Source: payload.imagePath, or payload.layerName via layer_to_qimage_fn."""
+    try:
+        from .fill_ops import segment_regions, region_dominant_means, nearest_palette_index, grow_labels
+    except Exception:
+        from fill_ops import segment_regions, region_dominant_means, nearest_palette_index, grow_labels  # type: ignore
+
+    image_path = payload.get("imagePath") or payload.get("path")
+    layer_name = payload.get("layerName")
+    if image_path:
+        src = QImage(str(image_path)).convertToFormat(QImage.Format_RGBA8888)
+        if src.isNull():
+            raise RuntimeError("Failed to load source image: %s" % image_path)
+    elif layer_name:
+        if layer_to_qimage_fn is None:
+            raise RuntimeError("layer_to_qimage_fn unavailable for layer source")
+        src = layer_to_qimage_fn(doc, str(layer_name))
+    else:
+        raise RuntimeError("colorize_fill needs imagePath or layerName")
+
+    buf, w, h = _qimage_to_rgba_bytes(src)
+    ink_thr = float(payload.get("inkThreshold", 125.0))
+    total = w * h
+    ink_mask = bytearray(total)
+    ink_count = 0
+    for i in range(total):
+        o = i * 4
+        if buf[o + 3] < 32:
+            continue
+        lum = 0.2126 * buf[o] + 0.7152 * buf[o + 1] + 0.0722 * buf[o + 2]
+        # Ink = dark AND low saturation: saturated strokes (red/blue fills)
+        # are color intent, not barriers, even when their luminance is low.
+        sat = max(buf[o], buf[o + 1], buf[o + 2]) - min(buf[o], buf[o + 1], buf[o + 2])
+        if lum < ink_thr and sat < 60:
+            ink_mask[i] = 1
+            ink_count += 1
+
+    non_ink = bytearray(total)
+    for i in range(total):
+        non_ink[i] = 0 if ink_mask[i] else 1
+    labels, n_regions = segment_regions(non_ink, w, h)
+    means = region_dominant_means(labels, buf, w, h)
+
+    palette_hex = payload.get("palette") or []
+    palette_rgb = [_parse_hex_color(c) for c in palette_hex]
+    region_color = {}
+    used_palette = []
+    for lab, mean in means.items():
+        if palette_rgb:
+            pi = nearest_palette_index(mean, palette_rgb)
+            region_color[lab] = palette_rgb[pi]
+            hx = "#%02X%02X%02X" % palette_rgb[pi]
+            if hx not in used_palette:
+                used_palette.append(hx)
+        else:
+            region_color[lab] = mean
+
+    border_labels = set()
+    if not bool(payload.get("fillBackground", False)):
+        for x in range(w):
+            border_labels.add(labels[x])
+            border_labels.add(labels[(h - 1) * w + x])
+        for y in range(h):
+            border_labels.add(labels[y * w])
+            border_labels.add(labels[y * w + w - 1])
+        border_labels.discard(0)
+
+    grown = grow_labels(labels, w, h, ink_mask, int(payload.get("growPx", 2)))
+    out_buf = bytearray(total * 4)
+    filled = 0
+    for i in range(total):
+        lab = grown[i]
+        if not lab or lab in border_labels:
+            continue
+        col = region_color.get(lab)
+        if col is None:
+            continue
+        o = i * 4
+        out_buf[o], out_buf[o + 1], out_buf[o + 2], out_buf[o + 3] = col[0], col[1], col[2], 255
+        filled += 1
+
+    out_name = str(payload.get("outLayerName") or "Flats_Colorize")
+    if write_qimage_to_layer_fn is None:
+        raise RuntimeError("write_qimage_to_layer_fn unavailable")
+    out_img = _rgba_bytes_to_qimage(out_buf, w, h)
+    layer = write_qimage_to_layer_fn(doc, out_name, out_img)
+    return {
+        "layer": layer.name(),
+        "regions": n_regions,
+        "filledPixels": filled,
+        "inkCoveragePct": round(100.0 * ink_count / float(max(1, total)), 2),
+        "paletteUsed": used_palette,
+        "backgroundSkipped": len(border_labels) if not payload.get("fillBackground") else 0,
+    }

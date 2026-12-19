@@ -1,4 +1,6 @@
 import base64
+import hashlib
+import json
 import os
 import tempfile
 from collections import OrderedDict
@@ -8,6 +10,15 @@ try:
     from .safety import BridgeHttpError, is_valid_kra_zip
 except Exception:
     from safety import BridgeHttpError, is_valid_kra_zip
+
+try:
+    from .curve_ops import tangent_jumps as _tangent_jumps, analyze_keyframe_motion as _analyze_motion
+except Exception:
+    try:
+        from curve_ops import tangent_jumps as _tangent_jumps, analyze_keyframe_motion as _analyze_motion
+    except Exception:
+        _tangent_jumps = None
+        _analyze_motion = None
 
 try:
     from PyQt5.QtCore import Qt, QRect
@@ -25,6 +36,117 @@ try:
     from krita import Krita
 except Exception:
     Krita = None
+
+
+# ---------------------------------------------------------------------------
+# Locked 1:1 reference gate (S1): manifest.json QA thresholds enforced in code
+# ---------------------------------------------------------------------------
+
+DEFAULT_MIN_INK_F1 = 0.90
+DEFAULT_MIN_IOU = 0.92
+
+
+def _gate_thresholds(manifest, spec=None):
+    stored = manifest.get("thresholds") if isinstance(manifest, dict) else None
+    if not isinstance(stored, dict):
+        stored = {}
+    spec = spec if isinstance(spec, dict) else {}
+
+    def pick(key, default):
+        for src in (spec, stored):
+            v = src.get(key)
+            if v is not None:
+                try:
+                    return float(v)
+                except (TypeError, ValueError):
+                    continue
+        return float(default)
+
+    return {
+        "minInkF1": pick("minInkF1", DEFAULT_MIN_INK_F1),
+        "minIoU": pick("minIoU", DEFAULT_MIN_IOU),
+    }
+
+
+def evaluate_reference_manifest(manifest, spec=None):
+    """Evaluate one parsed manifest dict against thresholds (pure, no Qt)."""
+    failures = []
+    if not isinstance(manifest, dict):
+        return {"passed": False, "failures": ["manifest is not a JSON object"], "thresholds": _gate_thresholds({}, spec)}
+    thresholds = _gate_thresholds(manifest, spec)
+    if manifest.get("locked") is not True:
+        failures.append("manifest.locked is not true")
+    qa = manifest.get("qa")
+    if not isinstance(qa, dict):
+        failures.append("qa missing (run krita_compare_reference with manifestPath to lock QA)")
+        return {"passed": False, "failures": failures, "thresholds": thresholds}
+
+    def check(label, metrics):
+        if not isinstance(metrics, dict):
+            failures.append("%s: metrics missing" % label)
+            return
+        for key, thr_key in (("inkEdgeF1", "minInkF1"), ("silhouetteIoU", "minIoU")):
+            v = metrics.get(key)
+            if v is None:
+                failures.append("%s: %s missing" % (label, key))
+            elif float(v) < thresholds[thr_key]:
+                failures.append("%s: %s=%.4f < %.2f" % (label, key, float(v), thresholds[thr_key]))
+
+    check("full", qa)
+    subs = qa.get("subRegions")
+    if isinstance(subs, dict):
+        for name, metrics in subs.items():
+            check("subRegion:%s" % name, metrics)
+    return {"passed": not failures, "failures": failures, "thresholds": thresholds}
+
+
+def evaluate_reference_gate(specs):
+    """Evaluate reference manifest specs: [path | {path, minInkF1?, minIoU?}].
+
+    Returns {passed, results:[{path, passed, failures, thresholds}]}.
+    Re-evaluates stored QA metrics against thresholds (never trusts a
+    stored `passed` flag alone)."""
+    results = []
+    for spec in specs or []:
+        if isinstance(spec, str):
+            spec = {"path": spec}
+        if not isinstance(spec, dict):
+            results.append({"path": str(spec), "passed": False,
+                            "failures": ["invalid manifest spec"], "thresholds": _gate_thresholds({})})
+            continue
+        path = spec.get("path") or spec.get("manifestPath")
+        if not path or not os.path.isfile(str(path)):
+            results.append({"path": str(path), "passed": False,
+                            "failures": ["manifest file not found: %s" % path],
+                            "thresholds": _gate_thresholds({}, spec)})
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                manifest = json.load(fh)
+        except Exception as exc:
+            results.append({"path": str(path), "passed": False,
+                            "failures": ["manifest unreadable: %s" % exc],
+                            "thresholds": _gate_thresholds({}, spec)})
+            continue
+        ev = evaluate_reference_manifest(manifest, spec)
+        failures = list(ev["failures"])
+        # W6: tamper-evident lock - if the manifest carries a reference hash,
+        # the reference file on disk must still hash-match (any drift fails).
+        _sha = manifest.get("referenceSha256") if isinstance(manifest, dict) else None
+        _ref = manifest.get("referencePath") if isinstance(manifest, dict) else None
+        if _sha and _ref and os.path.isfile(str(_ref)):
+            try:
+                _h = hashlib.sha256()
+                with open(str(_ref), "rb") as _fh:
+                    for _chunk in iter(lambda: _fh.read(1 << 16), b""):
+                        _h.update(_chunk)
+                if _h.hexdigest() != _sha:
+                    failures.append("reference file changed since lock (sha256 mismatch): %s" % _ref)
+            except Exception as _exc:
+                failures.append("reference hash check failed: %s" % _exc)
+        results.append({"path": str(path), "passed": ev["passed"] and not failures,
+                        "failures": failures, "thresholds": ev["thresholds"]})
+    return {"passed": bool(results) and all(r["passed"] for r in results), "results": results}
 
 
 def clamp_region(x, y, width, height, canvas_w, canvas_h):
@@ -366,7 +488,8 @@ class CanvasCompareStore:
 
 
 def validate_project(ctx, kra_path=None, test_reopen=False, expected_layers=None,
-                     expected_frames=None, expected_files=None):
+                     expected_frames=None, expected_files=None, reference_manifests=None,
+                     curve_checks=None, motion_checks=None):
     checks = []
     failures = []
 
@@ -544,6 +667,69 @@ def validate_project(ctx, kra_path=None, test_reopen=False, expected_layers=None
                         ok = False
                         details.append(f"decode error: {e}")
             record(f"file:{p}", ok, "; ".join(details))
+
+    if reference_manifests is not None:
+        if not reference_manifests:
+            record("reference_gate", False, "referenceManifests supplied but empty")
+        else:
+            gate = evaluate_reference_gate(reference_manifests)
+            for res in gate["results"]:
+                detail = "; ".join(res["failures"]) if res["failures"] else (
+                    "inkF1>=%.2f IoU>=%.2f" % (res["thresholds"]["minInkF1"], res["thresholds"]["minIoU"]))
+                record(f"reference_gate:{res['path']}", res["passed"], detail)
+
+    if curve_checks:
+        for ci, spec in enumerate(curve_checks):
+            if not isinstance(spec, dict):
+                record(f"curve_qa:{ci}", False, "check spec must be an object")
+                continue
+            cname = str(spec.get("name") or f"curve{ci}")
+            thr = float(spec.get("maxTangentJumpDeg", 35.0))
+            if _tangent_jumps is None:
+                record(f"curve_qa:{cname}", False, "curve_ops unavailable")
+                continue
+            try:
+                jumps = _tangent_jumps(spec.get("points") or [], closed=bool(spec.get("closed", False)))
+                mx = max(jumps) if jumps else 0.0
+                record(f"curve_qa:{cname}", mx <= thr, f"maxTangentJump={mx:.1f}deg thr={thr}")
+            except Exception as exc:
+                record(f"curve_qa:{cname}", False, str(exc))
+
+    if motion_checks:
+        for ci, spec in enumerate(motion_checks):
+            if not isinstance(spec, dict):
+                record(f"motion_qa:{ci}", False, "check spec must be an object")
+                continue
+            mname = str(spec.get("name") or f"motion{ci}")
+            if _analyze_motion is None:
+                record(f"motion_qa:{mname}", False, "curve_ops unavailable")
+                continue
+            try:
+                if spec.get("type") == "foot_skate":
+                    try:
+                        from .studio_rig import foot_skate_report as _foot_report
+                        from .curve_ops import evaluate_easing as _ev_ease
+                    except Exception:
+                        from studio_rig import foot_skate_report as _foot_report
+                        from curve_ops import evaluate_easing as _ev_ease
+                    _stub = lambda u, mode="ease_in_out": _ev_ease(mode, u)  # noqa: E731
+                    _rep = _foot_report(spec.get("keyframes") or [], spec.get("bones") or [],
+                                        spec.get("footBones") or [], _stub,
+                                        float(spec.get("groundY", 0)), spec.get("rootBone"),
+                                        foot_points=spec.get("footPoints"))
+                    _thr = spec.get("maxSkate")
+                    _passed = True if _thr is None else _rep["maxSkate"] <= float(_thr)
+                    record(f"motion_qa:{mname}", _passed,
+                           f"maxSkate={_rep['maxSkate']} meanSkate={_rep['meanSkate']} "
+                           f"contacts={_rep['contacts']} worstFrame={_rep['worstFrame']} thr={_thr}")
+                    continue
+                analysis = _analyze_motion(spec.get("keyframes") or [])
+                thr_raw = spec.get("maxVelocityJump")
+                passed = True if thr_raw is None else analysis["maxJump"] <= float(thr_raw)
+                record(f"motion_qa:{mname}", passed,
+                       f"maxVelocityJump={analysis['maxJump']} thr={thr_raw}")
+            except Exception as exc:
+                record(f"motion_qa:{mname}", False, str(exc))
 
     return {
         "ok": True,

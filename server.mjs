@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import { execFile } from "node:child_process";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -8,7 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REFS_DIR = path.join(__dirname, "skills", "krita-mcp-animator", "references");
 const BRIDGE_URL = (process.env.KRITA_BRIDGE_URL || "http://127.0.0.1:5678").replace(/\/+$/, "");
 const PROTOCOL_VERSION = "2024-11-05";
-const SERVER_INFO = { name: "krita-mcp-animator", version: "1.5.2" };
+const SERVER_INFO = { name: "krita-mcp-animator", version: "1.5.5" };
 const FETCH_TIMEOUT_MS = 125_000;
 const PYTHON_ENABLED = String(process.env.KRITA_MCP_ENABLE_PYTHON || "").trim() === "1";
 
@@ -339,6 +340,22 @@ const TOOLS = [
           description: "Exported file checks: path string or { path, minBytes?, checkImageDecode? }.",
           items: { anyOf: [{ type: "string" }, { type: "object", additionalProperties: true }] },
         },
+        referenceManifests: {
+          type: "array",
+          description:
+            "Locked 1:1 reference gate (S1): asset manifest.json paths or { path, minInkF1?, minIoU? }. Each manifest's stored QA metrics are re-evaluated (defaults inkEdgeF1>=0.90, IoU>=0.92, incl. subRegions); any failure fails validation.",
+          items: { anyOf: [{ type: "string" }, { type: "object", additionalProperties: true }] },
+        },
+        curveChecks: {
+          type: "array",
+          description: "C3 curve QA: { name?, points: [[x,y]...], closed?, maxTangentJumpDeg? (default 35) }. Fails when a join's turning angle exceeds the threshold.",
+          items: { type: "object", additionalProperties: true },
+        },
+        motionChecks: {
+          type: "array",
+          description: "M3 motion QA: { name?, keyframes: [...rig/camera keyframes...], maxVelocityJump? }. Fails when any channel's velocity jump (value/frame) exceeds the threshold; omit threshold to only report.",
+          items: { type: "object", additionalProperties: true },
+        },
       },
       additionalProperties: false,
     },
@@ -564,7 +581,7 @@ const TOOLS = [
   {
     name: "krita_import_image",
     description:
-      "Import an image file from disk into the active document as a new layer, optionally positioned/scaled and with opacity/blending mode.",
+      "LEGACY (locked workflow disabled by default): import a PNG/JPEG file as a layer. Locked 1:1 projects must trace references via krita_trace_reference_layers instead; pass allowRasterImport:true only for legacy projects.",
     inputSchema: {
       type: "object",
       properties: {
@@ -576,6 +593,7 @@ const TOOLS = [
         height: { type: "integer", minimum: 1, description: "Optional target height in pixels." },
         opacity: { type: "number", minimum: 0, maximum: 255, description: "Optional layer opacity (0-255)." },
         blendingMode: { type: "string", description: "Optional blending mode name." },
+        allowRasterImport: { type: "boolean", description: "Legacy opt-in: acknowledge PNG/JPEG raster authoring outside the locked 1:1 workflow (required, default false)." },
       },
       required: ["path"],
       additionalProperties: false,
@@ -599,16 +617,17 @@ const TOOLS = [
   {
     name: "krita_draw_raster",
     description:
-      "Draw anti-aliased raster primitives AND cached bitmap sprites onto a paint layer via QPainter commands: fill, linear_gradient, radial_gradient, rect, ellipse, polygon, polyline, path (Bezier M/L/Q/C/Z), image (PNG/JPG with crop, flipX/Y, border flood-fill keyBg, tint), text, and transform stack (save, restore, translate, rotate, scale, opacity).",
+      "Draw anti-aliased raster primitives onto a paint layer via QPainter commands: fill, linear_gradient, radial_gradient, rect, ellipse, polygon, polyline, path (Bezier M/L/Q/C/Z), smooth_polyline/smoothed_polygon (Chaikin-smoothed points; or smooth:true on polyline/polygon), bezier (Catmull-Rom through on-curve points), arc, spiral, image (LEGACY PNG/JPG sprites, requires allowRasterImport:true in locked workflow), text, and transform stack (save, restore, translate, rotate, scale, opacity). Prefer the smooth/bezier helpers over hand-authored Q/C ops.",
     inputSchema: {
       type: "object",
       properties: {
         layerName: { type: "string", description: "Target paint layer name (created if missing)." },
         clear: { type: "boolean", description: "If true, clear the layer before drawing." },
+        allowRasterImport: { type: "boolean", description: "Legacy opt-in required when commands contain image (PNG/JPG) entries (default false)." },
         commands: {
           type: "array",
           description:
-            "Ordered QPainter commands (fill, linear_gradient, radial_gradient, rect, ellipse, polygon, polyline, path, image, text, save, restore, translate, rotate, scale, opacity).",
+            "Ordered QPainter commands (fill, linear_gradient, radial_gradient, rect, ellipse, polygon, polyline, path, image, text (size=points legacy; sizePx=exact canvas px; maxWidth=auto-fit shrink-to-fit), save, restore, translate, rotate, scale, opacity).",
           items: { type: "object", additionalProperties: true },
         },
       },
@@ -619,7 +638,7 @@ const TOOLS = [
   {
     name: "krita_extract_sprite",
     description:
-      "Crop a pose/expression from a reference sheet or generated character plate, cleanly remove the exterior backdrop via border flood-fill keying + edge feathering (preserving white eyes/teeth/clothes!), auto-trim transparent margins, save a reusable transparent RGBA PNG, and return a checkerboard preview inline.",
+      "LEGACY (locked workflow disabled by default): crop a pose from a reference sheet, flood-key the backdrop, and save a transparent RGBA PNG sprite. Locked 1:1 projects must use krita_trace_reference_layers .kra masters instead; pass allowRasterExtraction:true only for legacy sprite/game-export workflows.",
     inputSchema: {
       type: "object",
       properties: {
@@ -639,6 +658,7 @@ const TOOLS = [
         feather: { type: "integer", minimum: 0, maximum: 100, description: "Anti-aliased edge feather transition width (default 18)." },
         autoTrim: { type: "boolean", description: "Auto-trim surrounding transparent padding (default true)." },
         previewMaxWidth: { type: "integer", minimum: 64, description: "Max inline checkerboard preview width (default 512)." },
+        allowRasterExtraction: { type: "boolean", description: "Legacy opt-in: acknowledge direct PNG extraction outside the locked 1:1 workflow (required, default false)." },
       },
       required: ["sourcePath", "outPath"],
       additionalProperties: false,
@@ -829,7 +849,7 @@ const TOOLS = [
   {
     name: "krita_tween_frames",
     description:
-      "Automated 2D keyframe tweening: interpolates a list of QPainter commands from startFrame to endFrame with easing (linear, ease_in, ease_out, ease_in_out, overshoot, bounce) across position (x, y), rotation, squash/stretch (scaleX, scaleY), and opacity—optionally on twos (step: 2).",
+      "Automated 2D keyframe tweening: interpolates a list of QPainter commands from startFrame to endFrame with easing (legacy names linear/ease_in/ease_out/ease_in_out/overshoot/bounce, *_bezier presets, or a curve object {bezier:[[x1,y1],[x2,y2]]}) across position (x, y), rotation, squash/stretch (scaleX, scaleY), and opacity—optionally on twos (step: 2). Rig/camera keyframes likewise accept curve dicts and temporal Catmull-Rom via curve:'catmull'.",
     inputSchema: {
       type: "object",
       properties: {
@@ -838,9 +858,11 @@ const TOOLS = [
         endFrame: { type: "integer", minimum: 0, description: "Last frame index." },
         step: { type: "integer", minimum: 1, description: "Frame step (1 = on ones, 2 = animate on twos)." },
         easing: {
-          type: "string",
-          enum: ["linear", "ease_in", "ease_out", "ease_in_out", "overshoot", "bounce"],
-          description: "Easing curve (default 'ease_in_out').",
+          anyOf: [
+            { type: "string", enum: ["linear", "ease_in", "ease_out", "ease_in_out", "overshoot", "bounce", "ease_in_bezier", "ease_out_bezier", "ease_in_out_bezier", "overshoot_bezier"] },
+            { type: "object", description: "Custom curve: { bezier: [[x1,y1],[x2,y2]] } with x handles in [0,1] (y may overshoot).", additionalProperties: true },
+          ],
+          description: "Easing curve: legacy name, *_bezier preset, or {bezier} object (default 'ease_in_out').",
         },
         pivot: {
           type: "array",
@@ -957,7 +979,7 @@ const TOOLS = [
   {
     name: "krita_render_animation",
     description:
-      "Render the animation timeline to a numbered PNG frame sequence in outDir, and optionally encode MP4/GIF via ffmpeg. Always preserves PNG frames on error/cancel, returns structured status/jobId/paths/errors, and supports async background execution, skipExistingFrames, and encodeOnly recovery.",
+      "Studio locked render (S1+S4): optionally enforces the 1:1 reference gate (referenceManifests, inkEdgeF1>=0.90/IoU>=0.92) and locked frame rate (lockFrameRate+expectedFps, default 24), then streams raw frames Krita->ffmpeg stdin (streamPipe default for MP4; no PNG sequence on disk) or falls back to a numbered PNG sequence (keepPngFrames/encodeOnly/GIF/resume). Master MP4 encodes libx264 CRF14/slow CFR by default (mp4Crf/mp4Preset). Every job carries a frame audit (missing/duplicate counts); missing frames block encoding unless allowFrameGaps:true. Supports async execution, skipExistingFrames, and encodeOnly recovery.",
     inputSchema: {
       type: "object",
       properties: {
@@ -978,8 +1000,40 @@ const TOOLS = [
         },
         encodeOnly: {
           type: "boolean",
-          description: "If true, skip Krita frame capture and encode MP4/GIF directly from existing PNGs in outDir.",
+          description: "If true, skip Krita frame capture and encode MP4/GIF directly from existing PNGs in outDir (legacy PNG-project recovery).",
         },
+        referenceManifests: {
+          type: "array",
+          description: "Locked 1:1 gate: asset manifest.json paths or { path, minInkF1?, minIoU? }. Render refuses (422) if any manifest QA fails (defaults inkEdgeF1>=0.90, IoU>=0.92).",
+          items: { anyOf: [{ type: "string" }, { type: "object", additionalProperties: true }] },
+        },
+        requireReferenceGate: {
+          type: "boolean",
+          description: "If true, render requires at least one passing referenceManifest (studio locked workflow).",
+        },
+        lockFrameRate: {
+          type: "boolean",
+          description: "If true, require the document timeline fps to equal expectedFps exactly (studio default workflow: lockFrameRate:true).",
+        },
+        expectedFps: { type: "number", minimum: 1, description: "Locked timeline frame rate when lockFrameRate is true (default 24)." },
+        streamPipe: {
+          type: "boolean",
+          description: "Stream raw RGBA frames directly into ffmpeg stdin (no PNG files). Defaults to true for MP4 renders (not GIF/encodeOnly/resume).",
+        },
+        keepPngFrames: {
+          type: "boolean",
+          description: "If true, also write numbered PNG frames to outDir (disables pipe streaming; legacy capture workflow).",
+        },
+        allowFrameGaps: {
+          type: "boolean",
+          description: "If true, encode even when the frame audit finds missing frames. Default false: missing frames block encoding and mark the job partial.",
+        },
+        cropX: { type: "integer", minimum: 0, description: "Delivery crop rect X in canvas px (overscan shots; default 0)." },
+        cropY: { type: "integer", minimum: 0, description: "Delivery crop rect Y (default 0)." },
+        cropWidth: { type: "integer", minimum: 16, description: "Delivery crop width (default: to canvas right edge)." },
+        cropHeight: { type: "integer", minimum: 16, description: "Delivery crop height (default: to canvas bottom)." },
+        mp4Crf: { type: "integer", minimum: 0, maximum: 51, description: "libx264 CRF for the master MP4 (default 14)." },
+        mp4Preset: { type: "string", description: "libx264 preset for the master MP4 (default 'slow')." },
       },
       required: ["outDir"],
       additionalProperties: false,
@@ -1010,12 +1064,252 @@ const TOOLS = [
     },
   },
   {
+    name: "krita_inbetween",
+    description:
+      "Inbetweening assistant (W3): interpolate missing frames between sparse key drawings with ffmpeg minterpolate (keys preserved at their timestamps). Feed a key-frame PNG sequence at keyFps (e.g. on-twos at 12fps) and get outFps frames (e.g. 24) as PNG sequence and/or MP4. Scene-change detection (scd) avoids morphing across cuts. Keys are never modified.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        keysDir: { type: "string", description: "Folder containing key-frame PNGs (required)." },
+        pattern: { type: "string", description: "Filename pattern with %04d placeholder, e.g. 'frame_%04d.png' (default 'frame_%04d.png')." },
+        keyFps: { type: "number", minimum: 1, maximum: 240, description: "Frame rate of the key sequence, e.g. 12 for on-twos (default 12)." },
+        outFps: { type: "number", minimum: 1, maximum: 240, description: "Output frame rate (default 24)." },
+        outFramesDir: { type: "string", description: "Optional output folder for interpolated PNG sequence (frame_%04d.png)." },
+        outMp4: { type: "string", description: "Optional output MP4 (H.264 CRF14 CFR at outFps)." },
+        miMode: { type: "string", enum: ["dup", "blend", "mci"], description: "Interpolation mode (default 'mci')." },
+        mcMode: { type: "string", enum: ["obmc", "ove", "uni"], description: "Motion compensation mode (default 'obmc')." },
+        meMode: { type: "string", enum: ["bilat", "bidir", "ava"], description: "Motion estimation mode (default 'bidir')." },
+        vsbmc: { type: "boolean", description: "Variable-size block motion compensation (default false)." },
+        scd: { type: "string", enum: ["none", "fdiff"], description: "Scene-change detection: 'fdiff' avoids interpolating across cuts (default 'fdiff')." },
+        crf: { type: "integer", minimum: 0, maximum: 51, description: "MP4 CRF (default 14)." },
+        preset: { type: "string", description: "x264 preset for MP4 (default 'slow')." },
+      },
+      required: ["keysDir"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_export_edl",
+    description:
+      "Export a CMX3600 EDL from a shot_manifest.json written by krita_ingest_storyboard (one event per shot, record TC from cumulative frames). For Resolve/Kdenlive interchange.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        manifestPath: { type: "string", description: "Path to shot_manifest.json (required)." },
+        outPath: { type: "string", description: "Output .edl path (required)." },
+        title: { type: "string", description: "Optional EDL title (defaults to scene id)." },
+      },
+      required: ["manifestPath", "outPath"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_render_headless",
+    description:
+      "Headless batch rendering (R1): render saved .kra shots to PNG sequences with Krita's CLI (--export-sequence), in parallel (concurrency), bypassing the GUI bridge main-thread bottleneck. Each job renders into outDir/<job>/. Returns per-job exit codes, frame counts, and log tails. Run with GUI Krita CLOSED: a running GUI instance holds the profile lock and headless instances block behind it (verified live).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kraPaths: { type: "array", items: { type: "string" }, description: "Saved .kra files to render (required)." },
+        outDir: { type: "string", description: "Output root; per-job subfolders are created beneath it (required)." },
+        concurrency: { type: "integer", minimum: 1, maximum: 8, description: "Parallel Krita processes (default 2)." },
+        kritaExe: { type: "string", description: "Optional explicit krita executable path (auto-detected otherwise)." },
+        timeoutMs: { type: "integer", minimum: 1000, description: "Per-job timeout ms (default 1800000)." },
+      },
+      required: ["kraPaths", "outDir"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_build_blender_comp",
+    description:
+      "Blender pass compositor (W7): generate and optionally run a Blender Python builder that reconstructs the 5-stage studio graph (BG DoF, shadow/rim reconstruction, light wrap, rim bloom, FG blur) from krita_export_passes PNG sequences and saves a .blend. Auto-finds Blender in common install locations if blenderExe is omitted.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        passesDir: { type: "string", description: "03_RENDERS directory with per-pass folders (required)." },
+        shotId: { type: "string", description: "Shot token in pass filenames (default 'SC01_SH010')." },
+        outBlend: { type: "string", description: "Output .blend path (required)." },
+        scriptOut: { type: "string", description: "Generated builder .py path (defaults beside outBlend)." },
+        blenderExe: { type: "string", description: "Optional explicit blender executable path." },
+        fps: { type: "integer", minimum: 1, maximum: 120, description: "Timeline fps (default 24)." },
+        width: { type: "integer", minimum: 16, description: "Render width (default 1920)." },
+        height: { type: "integer", minimum: 16, description: "Render height (default 1080)." },
+      },
+      required: ["passesDir", "outBlend"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_crop_layers",
+    description:
+      "Memory hygiene (P5): crop paint layers to their content bounds (+padding) via Node.cropNode, auto-checkpointing first. Destructive to off-canvas pixels outside the bounds - checkpoint/restore available. Omit layerNames to crop every paint layer in the document.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        layerNames: { type: "array", items: { type: "string" }, description: "Optional layer names to crop (default: all paint layers)." },
+        padding: { type: "integer", minimum: 0, maximum: 512, description: "Extra pixels kept around content bounds (default 0)." },
+        skipCheckpoint: { type: "boolean", description: "Skip the automatic pre-crop checkpoint." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_build_review_page",
+    description:
+      "Build a static HTML review page from shot_manifest.json + per-shot pass manifests (panel thumbnails, TC ranges, dialogue, cadences, pass-export status). Open the output HTML in any browser to approve shots without Krita.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        manifestPath: { type: "string", description: "Path to shot_manifest.json (required)." },
+        outHtml: { type: "string", description: "Output .html path (required)." },
+        projectRoot: { type: "string", description: "Project root containing 02_SHOTS (defaults to the manifest's parent-of-ingest)." },
+      },
+      required: ["manifestPath", "outHtml"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_ingest_storyboard",
+    description:
+      "Storyboard/script ingest (W2): validate panels + shot script into shot_manifest.json and xsheet.json (per-element 1s/2s/3s cadences on a locked timeline), encode a timed animatic.mp4 with ffmpeg (optional masterAudio mux), and optionally scaffold each shot doc via /shot/create. Shots: { shotId|id, panel|panelFile?, durationSec, dialogue?, action?, camera?, lens?, screenDirection?, cadence? (number or {element: 1|2|3}) }.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        source: { type: "string", enum: ["panels", "docker"], description: "Ingest source: 'panels' (default, panelsDir+shots) or 'docker' (read Krita Storyboard Docker scenes from the active document, capturing scene-start frames as panels)." },
+        durationUnit: { type: "string", enum: ["auto", "seconds", "frames"], description: "Docker-mode duration interpretation (default 'auto')." },
+        panelsDir: { type: "string", description: "Folder of storyboard panel images (sorted naturally, zipped to shots lacking panel refs)." },
+        shots: { type: "array", items: { type: "object", additionalProperties: true }, description: "Shot script entries (required): { shotId?, panel?, durationSec, dialogue?, action?, camera?, lens?, screenDirection?, cadence? }." },
+        sceneId: { type: "string", description: "Scene token for shot ids without one, e.g. 'SC01' (default 'SC01')." },
+        fps: { type: "integer", minimum: 1, maximum: 120, description: "Timeline fps (default 24)." },
+        defaultCadence: { type: "integer", minimum: 1, maximum: 3, description: "Default drawing cadence step when a shot declares none (default 2 = on twos acting)." },
+        outDir: { type: "string", description: "Output folder for shot_manifest.json, xsheet.json, animatic.mp4 (required)." },
+        animatic: { type: "boolean", description: "Encode animatic.mp4 (default true)." },
+        animaticWidth: { type: "integer", minimum: 16, description: "Animatic width px (default 720)." },
+        animaticHeight: { type: "integer", minimum: 16, description: "Animatic height px (default 900; panels are letterboxed)." },
+        masterAudio: { type: "string", description: "Optional master audio file muxed into the animatic with loudnorm." },
+        createDocs: { type: "boolean", description: "Also scaffold one shot doc per shot via /shot/create (requires projectRoot)." },
+        projectRoot: { type: "string", description: "Project root for createDocs." },
+        stage: { type: "string", enum: ["LAY", "RGH", "TIE", "CLN", "COL"], description: "Stage for createDocs (default 'LAY')." },
+        deliveryWidth: { type: "integer", minimum: 16, description: "Delivery width for createDocs (default 1920)." },
+        deliveryHeight: { type: "integer", minimum: 16, description: "Delivery height for createDocs (default 1080)." },
+        charId: { type: "string", description: "Character group token for createDocs (default 'CHAR_A')." },
+      },
+      required: ["outDir"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_colorize_fill",
+    description:
+      "Studio colorize fill (P3): segment a line-art/color-sketch source (imagePath or layerName) by its ink barriers, snap each enclosed region's mean color to the given palette (or keep means), and write a fills layer grown 1-2px under the ink so no white halo shows. Border/exterior regions stay transparent unless fillBackground:true. Place the output layer UNDER the ink layer.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        layerName: { type: "string", description: "Source paint layer in the active document (alternative to imagePath)." },
+        imagePath: { type: "string", description: "Source image file (PNG/JPG line art or color sketch)." },
+        palette: { type: "array", items: { type: "string" }, description: "Optional hex palette to snap region colors to (from the color script / asset manifest)." },
+        inkThreshold: { type: "number", minimum: 0, maximum: 255, description: "Luminance below which pixels count as ink barriers (default 125)." },
+        growPx: { type: "integer", minimum: 0, maximum: 8, description: "Pixels to grow fills under ink edges (default 2)." },
+        fillBackground: { type: "boolean", description: "If true, also fill border-touching exterior regions (default false = transparent)." },
+        outLayerName: { type: "string", description: "Output fills layer name (default 'Flats_Colorize')." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_composite_passes",
+    description:
+      "Studio pass compositor (P4): rebuild the finished shot from krita_export_passes PNG sequences with an ffmpeg graph — BG DoF, FX_BACK multiply, masked Multiply shadow / Screen rim reconstruction, background light wrap, clip-first rim bloom, front-FX glow, FG blur, grain + grade encode (H.264 CRF14 CFR). Optional voice audio is loudnormed (-16 LUFS) and muxed. Requires system ffmpeg and python.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        passesDir: { type: "string", description: "03_RENDERS directory containing per-pass folders (required)." },
+        shotId: { type: "string", description: "Shot token used in pass filenames, e.g. 'SC01_SH010' (default 'SC01_SH010')." },
+        outMp4: { type: "string", description: "Output MP4 path (required)." },
+        fps: { type: "integer", minimum: 1, maximum: 120, description: "Frame rate (default 24)." },
+        width: { type: "integer", minimum: 16, description: "Canvas width for lavfi helpers (auto-probed if omitted)." },
+        height: { type: "integer", minimum: 16, description: "Canvas height (auto-probed if omitted)." },
+        format: { type: "string", enum: ["h264", "prores4444", "webm-alpha"], description: "Delivery codec (default 'h264'; ProRes4444/WebM preserve alpha, 10-bit/9-bit)." },
+        crf: { type: "integer", minimum: 0, maximum: 51, description: "H.264 CRF (default 14; WebM maps to a higher range internally)." },
+        audioPath: { type: "string", description: "Optional voice audio to mux with loudnorm (-16 LUFS); sidechain key when musicPath is also given." },
+        musicPath: { type: "string", description: "Optional music bed muxed under the voice with sidechain ducking." },
+        duckThreshold: { type: "number", minimum: 0, maximum: 1, description: "Sidechain threshold for music ducking (default 0.02)." },
+        duckRatio: { type: "number", minimum: 1, maximum: 20, description: "Sidechain compression ratio for ducking (default 4)." },
+        bgFarBlur: { type: "number", minimum: 0, description: "BG_FAR gblur sigma (default 8)." },
+        fxBackStrength: { type: "number", minimum: 0, maximum: 1, description: "FX_BACK multiply opacity (default 0.55)." },
+        shadowStrength: { type: "number", minimum: 0, maximum: 1, description: "CHAR_SHAD multiply opacity (default 0.55)." },
+        rimStrength: { type: "number", minimum: 0, maximum: 1, description: "CHAR_RIM screen opacity (default 0.85)." },
+        wrapStrength: { type: "number", minimum: 0, maximum: 1, description: "Light-wrap strength, 0 disables (default 0.28)." },
+        bloomBlur: { type: "number", minimum: 0, description: "Rim bloom gblur sigma (default 18)." },
+        fgBlur: { type: "number", minimum: 0, description: "Foreground gblur sigma (default 17)." },
+        grain: { type: "integer", minimum: 0, description: "Temporal film grain amount, 0 disables (default 8)." },
+      },
+      required: ["passesDir", "outMp4"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_create_shot",
+    description:
+      "Studio shot scaffold (P2): create the numbered project/shot folder structure (00_PREPROD, 01_ASSETS, 02_SHOTS/<SC>_<SH> with pass folders, 03_EDIT_MASTER), an overscan canvas document (delivery + overscanPct, 24fps timeline), and the exact 00_GUIDES->99_WORK layer hierarchy (char LINE/LIGHTING/COLOR groups, FX/BG groups, work layers) with crop-box guide and palette swatches. Probes File Layers / Transform Masks / pass-through / grayscale conversion and reports honest warnings where the Krita API cannot comply. Saves <SC>_<SH>_<STAGE>_v###.kra into the shot's 01_KRITA folder.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectRoot: { type: "string", description: "Project root folder (created if missing)." },
+        sceneId: { type: "string", description: "Scene token, e.g. 'SC01' (default 'SC01')." },
+        shotId: { type: "string", description: "Shot token in tens, e.g. 'SH010' (default 'SH010')." },
+        stage: { type: "string", enum: ["LAY", "RGH", "TIE", "CLN", "COL"], description: "Pipeline stage code (default 'LAY')." },
+        version: { type: "integer", minimum: 1, description: "Stage version (default 1 -> _v001)." },
+        charId: { type: "string", description: "Character group token, e.g. 'CHAR_A' (default 'CHAR_A')." },
+        deliveryWidth: { type: "integer", minimum: 16, description: "Delivery width px (default 1920)." },
+        deliveryHeight: { type: "integer", minimum: 16, description: "Delivery height px (default 1080)." },
+        overscanPct: { type: "integer", minimum: 0, maximum: 100, description: "Overscan beyond delivery frame, percent per dimension (default 15)." },
+        fps: { type: "integer", minimum: 1, maximum: 120, description: "Timeline fps (default 24)." },
+        frameCount: { type: "integer", minimum: 1, description: "Shot length in frames (default 192 = 8s @24)." },
+        dpi: { type: "integer", minimum: 1, description: "Document resolution PPI (default 150)." },
+        palette: { type: "array", items: { type: "string" }, description: "Optional color-script hex swatches drawn into ColorScript_Palette_Ref." },
+        bgFiles: { type: "object", description: "Optional master background file paths for File Layers: { fg?, mid?, far? } absolute paths (defaults to 01_ASSETS/Backgrounds/<plane>.png).", additionalProperties: true },
+        ocioConfig: { type: "string", description: "Optional shared OCIO config path recorded in 01_ASSETS/color_management.json for Krita/Blender/Natron parity." },
+      },
+      required: ["projectRoot"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_export_passes",
+    description:
+      "Studio multi-pass exporter (P1): export layered PNG pass sequences (BG_FAR/BG_MID/FX_BACK/CHAR_BASE/split CHAR_SHAD/CHAR_RIM/FX_FRONT/FG_PROPS by default) with per-pass solo visibility, split-pass unclip overrides (forceNormal), strict 4-digit shot naming, and exact document-state restore. Actions: start (returns jobId immediately), status (poll), cancel. Straight-alpha PNGs; writes pass_manifest.json per export. hideGuides is automatic via solo visibility.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["start", "status", "cancel"], description: "Job action (default 'start')." },
+        outRoot: { type: "string", description: "Output root directory; per-pass folders are created beneath it (required for start)." },
+        shotId: { type: "string", description: "Shot token for filenames, e.g. 'SC01_SH010' (default 'SC01_SH010')." },
+        startFrame: { type: "integer", minimum: 0, description: "Optional start frame override (defaults to clip range)." },
+        endFrame: { type: "integer", minimum: 0, description: "Optional end frame override (defaults to clip range)." },
+        oneBased: { type: "boolean", description: "If true (default), filenames start at _0001 for the first frame." },
+        bitDepth: { type: "integer", enum: [8, 16], description: "PNG bit depth per channel (default 8; 16 uses RGBA64 capture where available)." },
+        format: { type: "string", enum: ["png", "exr"], description: "Pass file format: 'png' sequences, or 'png' plus ffmpeg-converted .exr companions (default 'png')." },
+        passes: {
+          type: "array",
+          description: "Optional pass overrides replacing the studio template: { name?, folder, code, targets: [layerOrGroupName...], alpha?, singleFrame?, forceNormal? }.",
+          items: { type: "object", additionalProperties: true },
+        },
+        jobId: { type: "string", description: "Pass export job ID (status/cancel)." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: "krita_animate_rig",
     description:
       "Animate a studio 2D hierarchical cutout skeleton rig on Krita's timeline with parent-child bone pivots, 2-bone analytic IK (no foot-skating), 2D Verlet cloth/cape/hair ribbon physics, volume-preserving squash & stretch (sx*sy=1), secondary motion lag/follow-through, moving-hold breathing, hybrid drawing-slot swaps (blinks, hands, mouths), and automatic velocity smear trails.",
     inputSchema: {
       type: "object",
       properties: {
+        action: { type: "string", enum: ["start", "status", "cancel"], description: "Async job action: 'start' runs via the rig job manager (poll status), default (omitted) is the legacy synchronous draw." },
+        jobId: { type: "string", description: "Rig job ID (status/cancel)." },
         layerName: { type: "string", description: "Target animated paint layer name (default 'Rig_Character')." },
         startFrame: { type: "integer", minimum: 0, description: "First frame to render (default 0)." },
         endFrame: { type: "integer", minimum: 0, description: "Last frame to render (default 48)." },
@@ -1265,6 +1559,9 @@ const TOOLS = [
             required: ["name", "rect"],
           },
         },
+        manifestPath: { type: "string", description: "Locked 1:1 workflow: record this QA run into the asset manifest.json at this path (created by krita_trace_reference_layers manifestPath), setting passed/thresholds." },
+        minInkF1: { type: "number", minimum: 0, maximum: 1, description: "Gate threshold for inkEdgeF1 (default 0.90)." },
+        minIoU: { type: "number", minimum: 0, maximum: 1, description: "Gate threshold for silhouetteIoU (default 0.92)." },
       },
       required: ["referencePath"],
       additionalProperties: false,
@@ -1293,12 +1590,16 @@ const TOOLS = [
           description: "Optional target [x, y, w, h] on the active Krita canvas.",
         },
         layerPrefix: { type: "string", description: "Optional prefix for created layers (e.g. 'Front_')." },
-        workMaxDim: { type: "integer", minimum: 240, maximum: 900, description: "Working max dimension for decomposition (default 640)." },
+        workMaxDim: { type: "integer", minimum: 240, maximum: 2048, description: "Working max dimension for decomposition (default: source size, locked 1:1; one-time asset build)." },
         maxColors: { type: "integer", minimum: 3, maximum: 24, description: "Max palette swatches for Base Flats (default 14)." },
         bgTolerance: { type: "number", minimum: 5, maximum: 120, description: "RGB distance threshold for border background flood removal (default 36)." },
         inkContrast: { type: "number", minimum: 6, maximum: 80, description: "Local black-hat ridge contrast threshold separating ink from dark hair/beard (default 22)." },
         maxInkLuminance: { type: "number", minimum: 30, maximum: 200, description: "Max luminance for ink extraction (default 125)." },
-        emitVectorPaths: { type: "boolean", description: "If true, also traces tapered_path centerlines onto a hidden 05_Ink_Vector_Editable layer (default false)." },
+        emitVectorPaths: { type: "boolean", description: "If true, also traces tapered_path centerlines onto a hidden 05_Ink_Vector_Editable layer (default true in locked workflow)." },
+        manifestPath: { type: "string", description: "Locked 1:1 workflow: write the asset manifest.json here (locked palette, ink, layers, thresholds; QA recorded later by krita_compare_reference with the same path)." },
+        emitClosedShapes: { type: "boolean", description: "C2: also trace closed SVG vector shapes per palette region (+ink) and create editable hidden vector layers (06_Shapes_*). Default true." },
+        shapeSimplifyTol: { type: "number", minimum: 0, maximum: 50, description: "Douglas-Peucker tolerance (working px) for closed-shape simplification (default 1.5)." },
+        shapeSmoothIterations: { type: "integer", minimum: 0, maximum: 4, description: "Chaikin smoothing passes on traced contours (default 1)." },
       },
       required: ["imagePath"],
       additionalProperties: false,
@@ -1313,6 +1614,81 @@ function pickDefined(obj, keys) {
     if (obj[k] !== undefined) out[k] = obj[k];
   }
   return out;
+}
+
+function execFileAsync(bin, args, timeoutMs = 1800000) {
+  return new Promise((resolve, reject) => {
+    execFile(bin, args, { timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) reject(Object.assign(err, { stdout: stdout || "", stderr: stderr || "" }));
+      else resolve({ stdout: stdout || "", stderr: stderr || "" });
+    });
+  });
+}
+
+function normalizeStoryboardShots(rawShots, panelFiles, sceneId, fps, defaultCadence) {
+  const errors = [];
+  if (!Array.isArray(rawShots) || rawShots.length === 0) errors.push("shots must be a non-empty array");
+  const shots = [];
+  const seen = new Set();
+  let cursor = 0;
+  (rawShots || []).forEach((raw, i) => {
+    if (!raw || typeof raw !== "object") { errors.push(`shots[${i}] must be an object`); return; }
+    const shotToken = String(raw.shotId || raw.id || `SH${String((i + 1) * 10).padStart(3, "0")}`);
+    const fullId = shotToken.includes("_") ? shotToken : `${sceneId}_${shotToken}`;
+    if (seen.has(fullId)) errors.push(`duplicate shot id: ${fullId}`);
+    seen.add(fullId);
+    let panelFile = raw.panel || raw.panelFile || null;
+    if (!panelFile && panelFiles && panelFiles[i]) panelFile = panelFiles[i];
+    if (!panelFile) errors.push(`${fullId}: missing panel (set panel/panelFile or provide panelsDir)`);
+    const dur = Number(raw.durationSec ?? raw.duration ?? 0);
+    if (!(dur > 0)) errors.push(`${fullId}: durationSec must be > 0`);
+    const cadenceRaw = (raw.cadence && typeof raw.cadence === "object")
+      ? raw.cadence
+      : { character: Number(raw.cadence ?? defaultCadence) };
+    const cadence = {};
+    for (const [el, stepRaw] of Object.entries(cadenceRaw)) {
+      const step = Number(stepRaw);
+      if (![1, 2, 3].includes(step)) errors.push(`${fullId}: cadence.${el} must be 1, 2 or 3 (got ${stepRaw})`);
+      else cadence[el] = step;
+    }
+    if (!Object.keys(cadence).length) cadence.character = defaultCadence;
+    const frameCount = Math.max(1, Math.round(dur * fps));
+    shots.push({
+      shotId: fullId,
+      order: i + 1,
+      panelFile: panelFile ? String(panelFile) : null,
+      durationSec: dur,
+      startFrame: cursor,
+      endFrame: cursor + frameCount - 1,
+      frameCount,
+      dialogue: raw.dialogue ?? raw.text ?? raw.line ?? "",
+      action: raw.action ?? "",
+      camera: raw.camera ?? "",
+      lens: raw.lens ?? "",
+      screenDirection: raw.screenDirection ?? raw.screen_direction ?? "",
+      eyeTraceIn: raw.eyeTraceIn ?? "",
+      eyeTraceOut: raw.eyeTraceOut ?? "",
+      colorScript: raw.colorScript ?? "",
+      audioPath: raw.audioPath ?? "",
+      cadence,
+    });
+    cursor += frameCount;
+  });
+  return { shots, errors, totalFrames: cursor };
+}
+
+function buildXSheet(shots) {
+  return {
+    shots: shots.map((s) => {
+      const elements = {};
+      for (const [el, step] of Object.entries(s.cadence)) {
+        const drawingFrames = [];
+        for (let f = s.startFrame; f <= s.endFrame; f += step) drawingFrames.push(f);
+        elements[el] = { step, drawingFrames };
+      }
+      return { shotId: s.shotId, startFrame: s.startFrame, endFrame: s.endFrame, elements };
+    }),
+  };
 }
 
 async function callTool(name, args) {
@@ -1367,7 +1743,7 @@ async function callTool(name, args) {
     }
 
     case "krita_validate_project": {
-      const body = pickDefined(a, ["kraPath", "testReopen", "expectedLayers", "expectedFrames", "expectedFiles"]);
+      const body = pickDefined(a, ["kraPath", "testReopen", "expectedLayers", "expectedFrames", "expectedFiles", "referenceManifests", "curveChecks", "motionChecks"]);
       const r = await bridgeRequest("POST", "/project/validate", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(r.data));
@@ -1512,6 +1888,7 @@ async function callTool(name, args) {
         "height",
         "opacity",
         "blendingMode",
+        "allowRasterImport",
       ]);
       const r = await bridgeRequest("POST", "/layer/import_image", body);
       if (!r.ok) return errorResult(r.error);
@@ -1526,7 +1903,7 @@ async function callTool(name, args) {
     }
 
     case "krita_draw_raster": {
-      const body = pickDefined(a, ["layerName", "clear", "commands"]);
+      const body = pickDefined(a, ["layerName", "clear", "commands", "allowRasterImport"]);
       const r = await bridgeRequest("POST", "/draw/raster", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(r.data));
@@ -1544,6 +1921,7 @@ async function callTool(name, args) {
         "feather",
         "autoTrim",
         "previewMaxWidth",
+        "allowRasterExtraction",
       ]);
       const r = await bridgeRequest("POST", "/sprite/extract", body);
       if (!r.ok) return errorResult(r.error);
@@ -1734,6 +2112,16 @@ async function callTool(name, args) {
         "async",
         "skipExistingFrames",
         "encodeOnly",
+        "referenceManifests",
+        "requireReferenceGate",
+        "lockFrameRate",
+        "expectedFps",
+        "streamPipe",
+        "keepPngFrames",
+        "allowFrameGaps",
+        "cropX", "cropY", "cropWidth", "cropHeight",
+        "mp4Crf",
+        "mp4Preset",
       ]);
       const r = await bridgeRequest("POST", "/animation/render", body);
       if (!r.ok) return errorResult(r.error);
@@ -1754,7 +2142,455 @@ async function callTool(name, args) {
       return okResult(stringifyResult(r.data));
     }
 
+    case "krita_inbetween": {
+      const keysDir = String(a.keysDir || "");
+      if (!keysDir || !fs.existsSync(keysDir)) return errorResult(`krita_inbetween: keysDir not found: ${keysDir}`);
+      const pattern = String(a.pattern || "frame_%04d.png");
+      const pm = pattern.match(/^(.*)%0?\d*d(.*)$/);
+      if (!pm) return errorResult(`krita_inbetween: pattern must contain %04d placeholder: ${pattern}`);
+      const [, pre, suf] = pm;
+      let keyFiles = [];
+      try {
+        keyFiles = fs.readdirSync(keysDir)
+          .filter((f) => f.startsWith(pre) && f.endsWith(suf))
+          .filter((f) => /^\d+$/.test(f.slice(pre.length, f.length - suf.length)))
+          .sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
+      } catch (e) {
+        return errorResult(`krita_inbetween: cannot read keysDir: ${e.message}`);
+      }
+      if (keyFiles.length < 2) return errorResult(`krita_inbetween: need at least 2 key frames in ${keysDir} matching ${pattern} (found ${keyFiles.length})`);
+      const numOf = (f) => Number.parseInt(f.slice(pre.length, f.length - suf.length), 10);
+      const firstNum = numOf(keyFiles[0]);
+      const lastNum = numOf(keyFiles[keyFiles.length - 1]);
+      const keyFps = Number(a.keyFps || 12);
+      const outFps = Number(a.outFps || 24);
+      if (!(keyFps > 0) || !(outFps > 0)) return errorResult("krita_inbetween: keyFps and outFps must be > 0");
+      const miMode = ["dup", "blend", "mci"].includes(a.miMode) ? a.miMode : "mci";
+      const mcMode = ["obmc", "ove", "uni"].includes(a.mcMode) ? a.mcMode : "obmc";
+      const meMode = ["bilat", "bidir", "ava"].includes(a.meMode) ? a.meMode : "bidir";
+      const scd = ["none", "fdiff"].includes(a.scd) ? a.scd : "fdiff";
+      if (!a.outFramesDir && !a.outMp4) return errorResult("krita_inbetween: provide outFramesDir and/or outMp4");
+      const filter = `minterpolate=fps=${outFps}:mi_mode=${miMode}:mc_mode=${mcMode}:me_mode=${meMode}:vsbmc=${a.vsbmc ? 1 : 0}:scd=${scd}`;
+      const inputPattern = path.join(keysDir, pattern);
+      // minterpolate drops trailing keys (needs a future frame to flush);
+      // clone-pad the tail at keyFps and trim to the exact expected count so
+      // the last key is emitted at its timestamp and keys are preserved.
+      const expectedOut = Math.round(((lastNum - firstNum) / keyFps) * outFps) + 1;
+      const baseArgs = ["-y", "-framerate", String(keyFps), "-start_number", String(firstNum), "-i", inputPattern,
+        "-vf", `tpad=stop_mode=clone:stop_duration=${(2 / keyFps).toFixed(3)},${filter}`];
+      const outputs = [];
+      let framesOut = null;
+      try {
+        if (a.outFramesDir) {
+          fs.mkdirSync(String(a.outFramesDir), { recursive: true });
+          await execFileAsync("ffmpeg", [...baseArgs, "-frames:v", String(expectedOut), path.join(String(a.outFramesDir), "frame_%04d.png")]);
+          framesOut = fs.readdirSync(String(a.outFramesDir)).filter((f) => /^frame_\d+\.png$/.test(f)).length;
+          outputs.push(String(a.outFramesDir));
+        }
+        if (a.outMp4) {
+          await execFileAsync("ffmpeg", [
+            ...baseArgs, "-frames:v", String(expectedOut),
+            "-c:v", "libx264", "-preset", String(a.preset || "slow"),
+            "-crf", String(a.crf ?? 14), "-pix_fmt", "yuv420p",
+            "-fps_mode", "cfr", "-r", String(outFps), String(a.outMp4),
+          ]);
+          outputs.push(String(a.outMp4));
+        }
+      } catch (e) {
+        return errorResult(`Inbetweening failed: ${String((e && e.stderr) || (e && e.message) || e).slice(-1200)}`);
+      }
+      return okResult(stringifyResult({
+        ok: true, keysFound: keyFiles.length, firstKey: firstNum, lastKey: lastNum,
+        keyFps, outFps, outputs, framesOut,
+      }));
+    }
+
+    case "krita_export_edl": {
+      const script = path.join(__dirname, "scripts", "manifest_to_edl.py");
+      if (!fs.existsSync(script)) return errorResult(`EDL script not found: ${script}`);
+      const args = [script, "--manifest", String(a.manifestPath || ""), "--out", String(a.outPath || "")];
+      if (a.title) args.push("--title", String(a.title));
+      try {
+        const res = await execFileAsync("python", args);
+        return okResult(stringifyResult({ ok: true, outPath: a.outPath || null, log: String(res.stdout || "").trim().split(/\r?\n/).slice(-2).join("\n") }));
+      } catch (e1) {
+        if (e1 && e1.code === "ENOENT") {
+          try {
+            const res = await execFileAsync("python3", args);
+            return okResult(stringifyResult({ ok: true, outPath: a.outPath || null, log: String(res.stdout || "").trim().split(/\r?\n/).slice(-2).join("\n") }));
+          } catch (e2) { return errorResult(`EDL export failed: ${String(e2.stderr || e2.message || e2).slice(-1200)}`); }
+        }
+        return errorResult(`EDL export failed: ${String((e1 && e1.stderr) || (e1 && e1.message) || e1).slice(-1200)}`);
+      }
+    }
+
+    case "krita_render_headless": {
+      const kraPaths = Array.isArray(a.kraPaths) ? a.kraPaths.map(String) : [];
+      if (!kraPaths.length) return errorResult("krita_render_headless: kraPaths must be a non-empty array");
+      if (!a.outDir) return errorResult("krita_render_headless: outDir is required");
+      for (const p of kraPaths) {
+        if (!fs.existsSync(p)) return errorResult(`krita_render_headless: kra file not found: ${p}`);
+      }
+      const exeCandidates = [
+        a.kritaExe,
+        process.env.KRITA_EXE,
+        "C:\\Program Files\\Krita (x64)\\bin\\krita.exe",
+        "C:\\Program Files\\Krita (x86)\\bin\\krita.exe",
+        "C:\\Program Files\\Krita\\bin\\krita.exe",
+        "/usr/bin/krita", "/usr/local/bin/krita",
+        "/Applications/Krita.app/Contents/MacOS/krita",
+        "krita",
+      ].filter(Boolean);
+      const exe = exeCandidates.find((c) => c === "krita" || fs.existsSync(c)) || "krita";
+      const concurrency = Math.max(1, Math.min(8, Number(a.concurrency || 2)));
+      const timeoutMs = Number(a.timeoutMs || 1800000);
+      const outDir = String(a.outDir);
+      fs.mkdirSync(outDir, { recursive: true });
+
+      const jobs = kraPaths.map((kra, i) => {
+        const base = path.basename(kra).replace(/\.kra$/i, "");
+        const jobDir = path.join(outDir, `${String(i).padStart(2, "0")}_${base}`);
+        fs.mkdirSync(jobDir, { recursive: true });
+        return { kra, jobDir, template: path.join(jobDir, "frame_.png") };
+      });
+
+      const results = new Array(jobs.length);
+      let cursor = 0;
+      async function worker() {
+        while (cursor < jobs.length) {
+          const idx = cursor++;
+          const job = jobs[idx];
+          try {
+            const res = await execFileAsync(exe, ["--export-sequence", "--export-filename", job.template, job.kra], timeoutMs);
+            const framesOut = fs.readdirSync(job.jobDir).filter((f) => f.toLowerCase().endsWith(".png")).length;
+            results[idx] = { kra: job.kra, outDir: job.jobDir, exitCode: 0, framesOut, log: String(res.stdout || "").split(/\r?\n/).filter(Boolean).slice(-3).join("\n") };
+          } catch (e) {
+            let framesOut = 0;
+            try { framesOut = fs.readdirSync(job.jobDir).filter((f) => f.toLowerCase().endsWith(".png")).length; } catch { framesOut = 0; }
+            results[idx] = {
+              kra: job.kra, outDir: job.jobDir, exitCode: (e && e.code) || 1, framesOut,
+              partial: framesOut > 0,
+              hint: framesOut > 0
+                ? "Krita CLI crashed after partial render (likely memory pressure on large animated docs); use GUI krita_render_animation (pipe streaming) for heavy shots, headless for light/parallel shots. Frames written so far are valid PNGs in outDir."
+                : undefined,
+              error: String((e && (e.stderr || e.message)) || e).slice(-600),
+            };
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, () => worker()));
+      const ok = results.every((r) => r.exitCode === 0);
+      return okResult(stringifyResult({
+        ok, exe, concurrency,
+        results,
+        totalFrames: results.reduce((acc, r) => acc + (r.framesOut || 0), 0),
+      }));
+    }
+
+    case "krita_build_blender_comp": {
+      const script = path.join(__dirname, "scripts", "blender_comp_builder.py");
+      if (!fs.existsSync(script)) return errorResult(`Blender builder script not found: ${script}`);
+      const args = [
+        script,
+        "--passes-dir", String(a.passesDir || ""),
+        "--shot-id", String(a.shotId || "SC01_SH010"),
+        "--out-blend", String(a.outBlend || ""),
+      ];
+      if (a.scriptOut) args.push("--script-out", String(a.scriptOut));
+      if (a.blenderExe) args.push("--blender-exe", String(a.blenderExe));
+      if (a.fps !== undefined) args.push("--fps", String(a.fps));
+      if (a.width !== undefined) args.push("--width", String(a.width));
+      if (a.height !== undefined) args.push("--height", String(a.height));
+      try {
+        const res = await execFileAsync("python", args);
+        return okResult(stringifyResult({ ok: true, outBlend: a.outBlend || null, log: String(res.stdout || "").trim().split(/\r?\n/).slice(-4).join("\n") }));
+      } catch (e1) {
+        if (e1 && e1.code === "ENOENT") {
+          try {
+            const res = await execFileAsync("python3", args);
+            return okResult(stringifyResult({ ok: true, outBlend: a.outBlend || null, log: String(res.stdout || "").trim().split(/\r?\n/).slice(-4).join("\n") }));
+          } catch (e2) { return errorResult(`Blender comp build failed: ${String(e2.stderr || e2.message || e2).slice(-1200)}`); }
+        }
+        return errorResult(`Blender comp build failed: ${String((e1 && e1.stderr) || (e1 && e1.message) || e1).slice(-1200)}`);
+      }
+    }
+
+    case "krita_crop_layers": {
+      const body = pickDefined(a, ["layerNames", "padding", "skipCheckpoint"]);
+      const r = await bridgeRequest("POST", "/layer/crop_content", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_build_review_page": {
+      const script = path.join(__dirname, "scripts", "review_page.py");
+      if (!fs.existsSync(script)) return errorResult(`Review page script not found: ${script}`);
+      const args = [script, "--manifest", String(a.manifestPath || ""), "--out", String(a.outHtml || "")];
+      if (a.projectRoot) args.push("--project-root", String(a.projectRoot));
+      try {
+        const res = await execFileAsync("python", args);
+        return okResult(stringifyResult({ ok: true, outHtml: a.outHtml || null, log: String(res.stdout || "").trim().split(/\r?\n/).slice(-2).join("\n") }));
+      } catch (e1) {
+        if (e1 && e1.code === "ENOENT") {
+          try {
+            const res = await execFileAsync("python3", args);
+            return okResult(stringifyResult({ ok: true, outHtml: a.outHtml || null, log: String(res.stdout || "").trim().split(/\r?\n/).slice(-2).join("\n") }));
+          } catch (e2) { return errorResult(`Review page build failed: ${String(e2.stderr || e2.message || e2).slice(-1200)}`); }
+        }
+        return errorResult(`Review page build failed: ${String((e1 && e1.stderr) || (e1 && e1.message) || e1).slice(-1200)}`);
+      }
+    }
+
+    case "krita_ingest_storyboard": {
+      const sceneId = String(a.sceneId || "SC01");
+      const fps = Number(a.fps || 24);
+      const defaultCadence = Number(a.defaultCadence || 2);
+      const outDir = a.outDir ? String(a.outDir) : "";
+      if (!outDir) return errorResult("krita_ingest_storyboard: outDir is required");
+      const errors = [];
+      const warnings = [];
+
+      let dockerRawShots = null;
+      if (a.source === "docker") {
+        const br = await bridgeRequest("POST", "/storyboard/read", {
+          outDir: path.join(outDir, "panels"), durationUnit: a.durationUnit || "auto", fps,
+        });
+        if (!br.ok) return errorResult(`Storyboard Docker read failed: ${br.error}`);
+        const scenes = (br.data?.data ?? br.data)?.scenes || [];
+        if (!scenes.length) {
+          return errorResult("Storyboard Docker has no scenes in the active document (create scenes in Krita's Storyboard Docker first, then re-run)");
+        }
+        dockerRawShots = scenes.map((s, i) => {
+          const nm = String(s.name || "");
+          const m = nm.match(/SH\d+/i);
+          return {
+            shotId: m ? m[0].toUpperCase() : `SH${String((i + 1) * 10).padStart(3, "0")}`,
+            panel: s.panelPath,
+            durationSec: s.durationSec,
+            dialogue: s.dialogue || "",
+          };
+        });
+      }
+      let panelFiles = [];
+      if (!dockerRawShots && a.panelsDir) {
+        try {
+          const exts = new Set([".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"]);
+          panelFiles = fs.readdirSync(String(a.panelsDir))
+            .filter((f) => exts.has(path.extname(f).toLowerCase()))
+            .sort((x, y) => x.localeCompare(y, undefined, { numeric: true }))
+            .map((f) => path.join(String(a.panelsDir), f));
+          if (!panelFiles.length) errors.push(`panelsDir has no images: ${a.panelsDir}`);
+        } catch (e) {
+          errors.push(`cannot read panelsDir ${a.panelsDir}: ${e.message}`);
+        }
+      }
+
+      // Resolve relative panel refs against panelsDir before validation.
+      let rawShots = dockerRawShots || (Array.isArray(a.shots) ? a.shots.map((s) => ({ ...s })) : a.shots);
+      if (Array.isArray(rawShots)) {
+        for (const s of rawShots) {
+          const p = s.panel || s.panelFile;
+          if (p && !path.isAbsolute(String(p)) && a.panelsDir) {
+            s.panel = path.join(String(a.panelsDir), String(p));
+          }
+        }
+      }
+      const { shots, errors: shotErrors, totalFrames } = normalizeStoryboardShots(rawShots, panelFiles, sceneId, fps, defaultCadence);
+      errors.push(...shotErrors);
+      for (const s of shots) {
+        if (s.panelFile && !fs.existsSync(s.panelFile)) errors.push(`${s.shotId}: panel file not found: ${s.panelFile}`);
+      }
+      if (errors.length) {
+        return errorResult(`Storyboard validation failed:\n- ${errors.join("\n- ")}`);
+      }
+
+      fs.mkdirSync(outDir, { recursive: true });
+      const totalDurationSec = Math.round(shots.reduce((acc, s) => acc + s.durationSec, 0) * 1000) / 1000;
+      const manifest = {
+        schemaVersion: 1,
+        sceneId,
+        fps,
+        totalFrames,
+        totalDurationSec,
+        panelsDir: a.panelsDir ? String(a.panelsDir) : null,
+        shots,
+      };
+      const manifestPath = path.join(outDir, "shot_manifest.json");
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+      const xsheet = { sceneId, fps, ...buildXSheet(shots) };
+      const xsheetPath = path.join(outDir, "xsheet.json");
+      fs.writeFileSync(xsheetPath, JSON.stringify(xsheet, null, 2));
+
+      let animaticPath = null;
+      if (a.animatic !== false) {
+        animaticPath = path.join(outDir, "animatic.mp4");
+        const aw = Number(a.animaticWidth || 720);
+        const ah = Number(a.animaticHeight || 900);
+        const ffArgs = ["-y"];
+        for (const s of shots) {
+          ffArgs.push("-loop", "1", "-framerate", String(fps), "-t", String(s.durationSec), "-i", s.panelFile);
+        }
+        let audioIdx = null;
+        if (a.masterAudio) {
+          audioIdx = shots.length;
+          ffArgs.push("-i", String(a.masterAudio));
+        }
+        const parts = shots.map((s, i) =>
+          `[${i}]scale=${aw}:${ah}:force_original_aspect_ratio=decrease,pad=${aw}:${ah}:(ow-iw)/2:(oh-ih)/2,fps=${fps},setsar=1[v${i}]`);
+        const concatIn = shots.map((_, i) => `[v${i}]`).join("");
+        parts.push(`${concatIn}concat=n=${shots.length}:v=1:a=0[vout]`);
+        ffArgs.push("-filter_complex", parts.join(";"), "-map", "[vout]");
+        if (audioIdx !== null) {
+          ffArgs.push("-map", `${audioIdx}:a`, "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "160k", "-shortest");
+        }
+        ffArgs.push("-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-fps_mode", "cfr", "-r", String(fps), animaticPath);
+        try {
+          await execFileAsync("ffmpeg", ffArgs);
+        } catch (e) {
+          warnings.push(`animatic encode failed: ${String(e.stderr || e.message || e).slice(-600)}`);
+          animaticPath = null;
+        }
+      }
+
+      const createdDocs = [];
+      if (a.createDocs) {
+        if (!a.projectRoot) {
+          warnings.push("createDocs requested but projectRoot missing; skipping shot documents");
+        } else {
+          for (const s of shots) {
+            const shotToken = s.shotId.startsWith(`${sceneId}_`) ? s.shotId.slice(sceneId.length + 1) : s.shotId;
+            const r = await bridgeRequest("POST", "/shot/create", {
+              projectRoot: String(a.projectRoot),
+              sceneId,
+              shotId: shotToken,
+              stage: String(a.stage || "LAY"),
+              charId: String(a.charId || "CHAR_A"),
+              deliveryWidth: Number(a.deliveryWidth || 1920),
+              deliveryHeight: Number(a.deliveryHeight || 1080),
+              fps,
+              frameCount: s.frameCount,
+            });
+            if (!r.ok) {
+              warnings.push(`${s.shotId}: shot scaffold failed: ${r.error}`);
+            } else {
+              createdDocs.push(s.shotId);
+              const d = r.data && r.data.data ? r.data.data : r.data;
+              for (const w of (d && d.warnings) || []) warnings.push(`${s.shotId}: ${w}`);
+            }
+          }
+        }
+      }
+
+      return okResult(stringifyResult({
+        ok: true,
+        manifestPath,
+        xsheetPath,
+        animaticPath,
+        totalFrames,
+        totalDurationSec,
+        shots: shots.map((s) => ({
+          shotId: s.shotId, panelFile: s.panelFile, durationSec: s.durationSec,
+          startFrame: s.startFrame, endFrame: s.endFrame, cadence: s.cadence,
+        })),
+        createdDocs,
+        warnings,
+      }));
+    }
+
+    case "krita_colorize_fill": {
+      const body = pickDefined(a, ["layerName", "imagePath", "palette", "inkThreshold", "growPx", "fillBackground", "outLayerName"]);
+      const r = await bridgeRequest("POST", "/canvas/colorize_fill", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_composite_passes": {
+      const script = path.join(__dirname, "scripts", "composite_passes.py");
+      if (!fs.existsSync(script)) return errorResult(`Compositor script not found: ${script}`);
+      const args = [
+        script,
+        "--passes-dir", String(a.passesDir || ""),
+        "--shot-id", String(a.shotId || "SC01_SH010"),
+        "--out", String(a.outMp4 || ""),
+      ];
+      const flagMap = [
+        ["fps", "--fps"], ["width", "--width"], ["height", "--height"],
+        ["bgFarBlur", "--bg-far-blur"], ["fxBackStrength", "--fx-back-strength"],
+        ["shadowStrength", "--shadow-strength"], ["rimStrength", "--rim-strength"],
+        ["wrapStrength", "--wrap-strength"], ["bloomBlur", "--bloom-blur"],
+        ["fgBlur", "--fg-blur"], ["grain", "--grain"],
+        ["duckThreshold", "--duck-threshold"], ["duckRatio", "--duck-ratio"],
+        ["format", "--format"], ["crf", "--crf"],
+      ];
+      for (const [key, flag] of flagMap) {
+        if (a[key] !== undefined && a[key] !== null) args.push(flag, String(a[key]));
+      }
+      if (a.audioPath) args.push("--audio", String(a.audioPath));
+      if (a.musicPath) args.push("--music", String(a.musicPath));
+      const run = (bin) => new Promise((resolve, reject) => {
+        execFile(bin, args, { timeout: 1800000, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
+          if (err) reject(Object.assign(err, { stdout: stdout || "", stderr: stderr || "" }));
+          else resolve({ stdout: stdout || "", stderr: stderr || "" });
+        });
+      });
+      let result;
+      try {
+        result = await run("python");
+      } catch (e1) {
+        if (e1 && e1.code === "ENOENT") {
+          try { result = await run("python3"); }
+          catch (e2) { return errorResult(`Pass composite failed: ${String(e2.stderr || e2.message || e2).slice(-1200)}`); }
+        } else {
+          return errorResult(`Pass composite failed: ${String((e1 && e1.stderr) || (e1 && e1.message) || e1).slice(-1200)}`);
+        }
+      }
+      const logTail = String(result.stdout || "").split(/\r?\n/).filter(Boolean).slice(-3).join("\n");
+      return okResult(stringifyResult({ ok: true, outMp4: a.outMp4 || null, log: logTail }));
+    }
+
+    case "krita_create_shot": {
+      const body = pickDefined(a, [
+        "projectRoot", "sceneId", "shotId", "stage", "version", "charId",
+        "deliveryWidth", "deliveryHeight", "overscanPct", "fps", "frameCount", "dpi", "palette", "bgFiles", "ocioConfig",
+      ]);
+      const r = await bridgeRequest("POST", "/shot/create", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
+    case "krita_export_passes": {
+      const action = a.action || "start";
+      if (action === "status") {
+        const q = a.jobId ? `?jobId=${encodeURIComponent(String(a.jobId))}` : "";
+        const r = await bridgeRequest("GET", `/animation/pass_export/status${q}`);
+        if (!r.ok) return errorResult(r.error);
+        return okResult(stringifyResult(r.data));
+      }
+      if (action === "cancel") {
+        const body = pickDefined(a, ["jobId"]);
+        const r = await bridgeRequest("POST", "/animation/pass_export/cancel", body);
+        if (!r.ok) return errorResult(r.error);
+        return okResult(stringifyResult(r.data));
+      }
+      const body = pickDefined(a, ["outRoot", "shotId", "startFrame", "endFrame", "oneBased", "passes", "bitDepth", "format"]);
+      const r = await bridgeRequest("POST", "/animation/pass_export", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(r.data));
+    }
+
     case "krita_animate_rig": {
+      const rigAction = a.action || "";
+      if (rigAction === "status") {
+        const q = a.jobId ? `?jobId=${encodeURIComponent(String(a.jobId))}` : "";
+        const r = await bridgeRequest("GET", `/animation/rig/status${q}`);
+        if (!r.ok) return errorResult(r.error);
+        return okResult(stringifyResult(r.data));
+      }
+      if (rigAction === "cancel") {
+        const r = await bridgeRequest("POST", "/animation/rig/cancel", pickDefined(a, ["jobId"]));
+        if (!r.ok) return errorResult(r.error);
+        return okResult(stringifyResult(r.data));
+      }
       const body = pickDefined(a, [
         "layerName",
         "startFrame",
@@ -1767,7 +2603,7 @@ async function callTool(name, args) {
         "smearThreshold",
         "skipCheckpoint",
       ]);
-      const r = await bridgeRequest("POST", "/animation/rig", body);
+      const r = await bridgeRequest("POST", rigAction === "start" ? "/animation/rig/start" : "/animation/rig", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(r.data));
     }
@@ -1887,6 +2723,9 @@ async function callTool(name, args) {
         "panelWidth",
         "panelHeight",
         "subRegions",
+        "manifestPath",
+        "minInkF1",
+        "minIoU",
       ]);
       const r = await bridgeRequest("POST", "/reference/compare", body);
       if (!r.ok) return errorResult(r.error);
@@ -1915,6 +2754,10 @@ async function callTool(name, args) {
         "inkContrast",
         "maxInkLuminance",
         "emitVectorPaths",
+        "manifestPath",
+        "emitClosedShapes",
+        "shapeSimplifyTol",
+        "shapeSmoothIterations",
       ]);
       const r = await bridgeRequest("POST", "/reference/trace_layers", body);
       if (!r.ok) return errorResult(r.error);

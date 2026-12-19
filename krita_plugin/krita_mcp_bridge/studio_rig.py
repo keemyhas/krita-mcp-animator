@@ -9,18 +9,31 @@ import os
 import struct
 import wave
 
-from PyQt5.QtCore import QPointF, QRectF, Qt
-from PyQt5.QtGui import (
-    QBrush,
-    QColor,
-    QImage,
-    QLinearGradient,
-    QPainter,
-    QPainterPath,
-    QPen,
-    QPolygonF,
-    QTransform,
-)
+try:
+    from PyQt5.QtCore import QPointF, QRectF, Qt
+    from PyQt5.QtGui import (
+        QBrush,
+        QColor,
+        QImage,
+        QLinearGradient,
+        QPainter,
+        QPainterPath,
+        QPen,
+        QPolygonF,
+        QTransform,
+    )
+except Exception:  # pure helpers remain importable/testable without Qt
+    QPointF = QRectF = Qt = QBrush = QColor = QImage = QLinearGradient = None
+    QPainter = QPainterPath = QPen = QPolygonF = QTransform = None
+
+try:
+    from .curve_ops import catmull_rom_value as _cr_value, sample_spatial_path as _sample_path
+except Exception:
+    try:
+        from curve_ops import catmull_rom_value as _cr_value, sample_spatial_path as _sample_path
+    except Exception:
+        _cr_value = None
+        _sample_path = None
 
 
 def _clamp(v, lo, hi):
@@ -36,26 +49,53 @@ def _sample_keyframes(keyframes, frame, ease_fn):
     if not keyframes:
         return {}, {}
     kfs = sorted(keyframes, key=lambda k: int(k.get("frame", 0)))
+
+    def _apply_paths(_poses):
+        if _sample_path is None:
+            return _poses
+        _paths = {}
+        for _kk in kfs:
+            for _bid, _spec in (_kk.get("paths") or {}).items():
+                if _bid not in _paths:
+                    _paths[_bid] = _spec
+        for _bid, _spec in _paths.items():
+            try:
+                _x, _y = _sample_path(_spec, frame)
+            except Exception:
+                continue
+            _poses.setdefault(_bid, {})["x"] = _x
+            _poses[_bid]["y"] = _y
+        return _poses
+
     if frame <= int(kfs[0].get("frame", 0)):
-        return dict(kfs[0].get("poses", {})), dict(kfs[0].get("ikTargets", {}))
+        return _apply_paths(dict(kfs[0].get("poses", {}))), dict(kfs[0].get("ikTargets", {}))
     if frame >= int(kfs[-1].get("frame", 0)):
-        return dict(kfs[-1].get("poses", {})), dict(kfs[-1].get("ikTargets", {}))
+        return _apply_paths(dict(kfs[-1].get("poses", {}))), dict(kfs[-1].get("ikTargets", {}))
 
     prev_kf = kfs[0]
     next_kf = kfs[-1]
+    seg_i = 0
     for i in range(len(kfs) - 1):
         f0 = int(kfs[i].get("frame", 0))
         f1 = int(kfs[i + 1].get("frame", 0))
         if f0 <= frame <= f1:
             prev_kf = kfs[i]
             next_kf = kfs[i + 1]
+            seg_i = i
             break
 
     f0 = int(prev_kf.get("frame", 0))
     f1 = int(next_kf.get("frame", 0))
     span = max(1, f1 - f0)
     easing = next_kf.get("easing") or prev_kf.get("easing") or "ease_in_out"
-    if str(easing).lower() == "stepped":
+    # M1 temporal curves: any key with curve:"catmull" switches numeric
+    # channels to Catmull-Rom-in-time (C1 velocity continuity across keys);
+    # slot swaps still happen at the segment midpoint. Dict easing specs
+    # ({"bezier": ...}) flow through ease_fn (curve_ops) unchanged.
+    use_crm = _cr_value is not None and any(str(k.get("curve", "")).lower() == "catmull" for k in kfs)
+    if use_crm:
+        u = (frame - f0) / float(span)
+    elif isinstance(easing, str) and easing.lower() == "stepped":
         u = 0.0 if frame < f1 else 1.0
     else:
         u = ease_fn((frame - f0) / float(span), easing)
@@ -74,7 +114,20 @@ def _sample_keyframes(keyframes, frame, ease_fn):
                 default = 1.0 if nk in ("scaleX", "scaleY", "squash", "opacity") else 0.0
                 va = float(a.get(nk, default))
                 vb = float(b.get(nk, va))
-                merged[nk] = _lerp(va, vb, u)
+                if use_crm:
+                    def _chan(idx, _nk=nk, _bid=bid):
+                        kk = kfs[max(0, min(len(kfs) - 1, idx))]
+                        m = (kk.get("poses", {}) or {}).get(_bid, {}) or {}
+                        return float(m[_nk]) if _nk in m else None
+
+                    v0 = _chan(seg_i - 1)
+                    v3 = _chan(seg_i + 2)
+                    merged[nk] = _cr_value(va if v0 is None else v0, va, vb,
+                                           vb if v3 is None else v3, u)
+                    if nk in ("scaleX", "scaleY", "squash"):
+                        merged[nk] = max(0.05, merged[nk])
+                else:
+                    merged[nk] = _lerp(va, vb, u)
         if "slot" in a or "slot" in b:
             merged["slot"] = b["slot"] if (u >= 0.5 and "slot" in b) else a.get("slot", b.get("slot"))
         poses[bid] = merged
@@ -87,7 +140,134 @@ def _sample_keyframes(keyframes, frame, ease_fn):
         t1 = ik1.get(cid) or ik0.get(cid)
         if t0 and t1 and len(t0) >= 2 and len(t1) >= 2:
             ik_out[cid] = [_lerp(float(t0[0]), float(t1[0]), u), _lerp(float(t0[1]), float(t1[1]), u)]
-    return poses, ik_out
+
+    # M2 spatial trajectories: per-bone timed paths override x/y (arcs +
+    # optional constant-speed reparameterization via curve_ops).
+    return _apply_paths(poses), ik_out
+
+
+def _affine_mul(m1, m2):
+    a1, b1, c1, d1, e1, f1 = m1
+    a2, b2, c2, d2, e2, f2 = m2
+    return (a1 * a2 + c1 * b2, b1 * a2 + d1 * b2,
+            a1 * c2 + c1 * d2, b1 * c2 + d1 * d2,
+            a1 * e2 + c1 * f2 + e1, b1 * e2 + d1 * f2 + f1)
+
+
+def _fk_transforms(bones, poses):
+    """Pure-python FK world transforms {bone_id: affine} mirroring compute_fk
+    (no breath/lag/IK secondary terms - QA approximation)."""
+    ordered, _by_id = _topological_bones(bones)
+    world = {}
+    for b in ordered:
+        bid = b["id"]
+        pid = b.get("parent")
+        tf = world.get(pid, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
+        pose = poses.get(bid, {}) or {}
+        ox, oy = (b.get("offset") or [0.0, 0.0])[:2]
+        px, py = (b.get("pivot") or [0.0, 0.0])[:2]
+        dx = float(pose.get("x", 0.0))
+        dy = float(pose.get("y", 0.0))
+        rot = float(pose.get("rotate", 0.0))
+        sx = float(pose.get("scaleX", 1.0))
+        sy = float(pose.get("scaleY", 1.0))
+        squash = float(pose.get("squash", 1.0))
+        if squash > 0.05 and abs(squash - 1.0) > 1e-4:
+            sy *= squash
+            sx /= squash
+        rad = math.radians(rot)
+        cos_r, sin_r = math.cos(rad), math.sin(rad)
+        tf = _affine_mul(tf, (1.0, 0.0, 0.0, 1.0, float(ox) + dx, float(oy) + dy))
+        tf = _affine_mul(tf, (cos_r, sin_r, -sin_r, cos_r, 0.0, 0.0))
+        tf = _affine_mul(tf, (sx, 0.0, 0.0, sy, 0.0, 0.0))
+        tf = _affine_mul(tf, (1.0, 0.0, 0.0, 1.0, -float(px), -float(py)))
+        world[bid] = tf
+    return world
+
+
+def _fk_pivot_world(bones, poses):
+    """Pure-python FK pivot positions mirroring compute_fk (no breath/lag/IK
+    secondary terms - QA approximation). Returns {bone_id: (x, y)}."""
+    ordered, _by_id = _topological_bones(bones)
+    world = {}
+    out = {}
+    for b in ordered:
+        bid = b["id"]
+        pid = b.get("parent")
+        tf = world.get(pid, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
+        pose = poses.get(bid, {}) or {}
+        ox, oy = (b.get("offset") or [0.0, 0.0])[:2]
+        px, py = (b.get("pivot") or [0.0, 0.0])[:2]
+        dx = float(pose.get("x", 0.0))
+        dy = float(pose.get("y", 0.0))
+        rot = float(pose.get("rotate", 0.0))
+        sx = float(pose.get("scaleX", 1.0))
+        sy = float(pose.get("scaleY", 1.0))
+        squash = float(pose.get("squash", 1.0))
+        if squash > 0.05 and abs(squash - 1.0) > 1e-4:
+            sy *= squash
+            sx /= squash
+        rad = math.radians(rot)
+        cos_r, sin_r = math.cos(rad), math.sin(rad)
+        tf = _affine_mul(tf, (1.0, 0.0, 0.0, 1.0, float(ox) + dx, float(oy) + dy))
+        tf = _affine_mul(tf, (cos_r, sin_r, -sin_r, cos_r, 0.0, 0.0))
+        tf = _affine_mul(tf, (sx, 0.0, 0.0, sy, 0.0, 0.0))
+        tf = _affine_mul(tf, (1.0, 0.0, 0.0, 1.0, -float(px), -float(py)))
+        world[bid] = tf
+        a, bb, c, d, e, f_ = tf
+        out[bid] = (a * float(px) + c * float(py) + e, bb * float(px) + d * float(py) + f_)
+    return out
+
+
+def foot_skate_report(keyframes, bones, foot_bones, ease_fn, ground_y, root_bone=None, foot_points=None):
+    """Foot-skate QA: during ground-contact frames, a planted foot's world
+    horizontal speed should be ~0 (it is stationary on the ground while the
+    body moves over it). Skate sample = |foot_vx| at contact frames.
+    Foot world position uses foot_points {bone: [x, y]} in bone command space
+    (e.g. shoe center); defaults to pivot + (0, 160) approximation.
+    Returns {maxSkate, meanSkate, contacts, worstFrame} in px/frame.
+    Approximation: FK without breath/lag/IK secondary terms."""
+    if not keyframes or not foot_bones:
+        return {"maxSkate": 0.0, "meanSkate": 0.0, "contacts": 0, "worstFrame": None}
+    _ordered, by_id = _topological_bones(bones)
+    foot_points = foot_points or {}
+    f_lo = min(int(k.get("frame", 0)) for k in keyframes)
+    f_hi = max(int(k.get("frame", 0)) for k in keyframes)
+    prev = None
+    samples = []
+    contacts = 0
+    for f in range(f_lo, f_hi + 1):
+        poses, _ik = _sample_keyframes(keyframes, f, ease_fn)
+        transforms = _fk_transforms(bones, poses)
+        pos = {}
+        for fb in foot_bones:
+            tf = transforms.get(fb)
+            if tf is None:
+                continue
+            pt = foot_points.get(fb)
+            if pt is None:
+                piv = (by_id.get(fb) or {}).get("pivot") or [0, 0]
+                pt = [float(piv[0]), float(piv[1]) + 160.0]
+            a, bb, c, d, e, f_ = tf
+            pos[fb] = (a * float(pt[0]) + c * float(pt[1]) + e,
+                       bb * float(pt[0]) + d * float(pt[1]) + f_)
+        if prev is not None:
+            for fb in foot_bones:
+                if fb not in pos or fb not in prev:
+                    continue
+                if pos[fb][1] >= float(ground_y) - 2.0 and prev[fb][1] >= float(ground_y) - 2.0:
+                    contacts += 1
+                    samples.append((f, abs(pos[fb][0] - prev[fb][0])))
+        prev = pos
+    if not samples:
+        return {"maxSkate": 0.0, "meanSkate": 0.0, "contacts": 0, "worstFrame": None}
+    worst_f, worst_v = max(samples, key=lambda s: s[1])
+    return {
+        "maxSkate": round(worst_v, 3),
+        "meanSkate": round(sum(v for _f, v in samples) / len(samples), 3),
+        "contacts": contacts,
+        "worstFrame": int(worst_f),
+    }
 
 
 def _topological_bones(bones):
@@ -355,6 +535,9 @@ def animate_rig(ctx, payload):
     drawn = []
     frames_seq = list(range(sf, ef + 1, step))
     for frame_idx, f in enumerate(frames_seq):
+        _cancel = ctx.get("cancel_event") if isinstance(ctx, dict) else None
+        if _cancel is not None and _cancel.is_set():
+            break
         poses, ik_targets = _sample_keyframes(keyframes, f, ctx["ease"])
 
         # First FK pass to know parent world positions for IK
@@ -797,7 +980,15 @@ def lipsync_audio(ctx, payload):
             feats.append((rms, zcr, e_lo, e_mid, e_hi))
 
         script_seq = _script_to_visemes(script) if script else None
-        script_idx = 0
+        if script_seq:
+            # W5: proportional alignment - distribute the script's visemes
+            # across eligible (voiced) frames so script content spans the
+            # whole utterance instead of exhausting early (old 1:1 advance).
+            script_seq = [v for v in script_seq if v != "X"] or None
+        _elig_pos = {}
+        if script_seq:
+            _elig = [i for i, (rms, *_r) in enumerate(feats) if rms / peak_rms >= sil_thresh * 1.9]
+            _elig_pos = {fi: pos for pos, fi in enumerate(_elig)}
 
         for i, (rms, zcr, e_lo, e_mid, e_hi) in enumerate(feats):
             norm_e = rms / peak_rms
@@ -806,10 +997,10 @@ def lipsync_audio(ctx, payload):
             elif norm_e < sil_thresh * 1.9:
                 vis = "A" if zcr < 0.14 else "G"
             else:
-                if script_seq and script_idx < len(script_seq):
-                    hint = script_seq[script_idx]
-                    script_idx += 1
-                    vis = hint if hint != "X" else "C"
+                if script_seq and i in _elig_pos:
+                    _pos = _elig_pos[i]
+                    vis = script_seq[min(len(script_seq) - 1,
+                                         int(_pos * len(script_seq) / max(1, len(_elig_pos))))]
                 elif zcr > 0.22 or e_hi > max(e_lo, e_mid) * 1.15:
                     vis = "B"
                 elif norm_e > 0.62 and e_mid >= e_lo * 0.85:

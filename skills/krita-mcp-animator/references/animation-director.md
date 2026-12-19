@@ -23,8 +23,8 @@ Use this skill **before** creating final Krita animation documents whenever dire
 3. **Animatic & Audio-First Timing (X-Sheet):**
    - Lock voiceover, key SFX hits, and musical downbeats first so every cut, anticipation, and impact frame lands on a real audio beat.
    - Mark exact **Exposure Sheet (X-Sheet)** cadences per shot:
-     - **On 1s (`step: 1`, 24 drawings/sec):** Fast camera moves, rain/particles, kinetic smears, elemental FX (`krita_animate_sakuga_fx`), impact frames.
-     - **On 2s (`step: 2`, 12 drawings/sec):** Standard character acting, martial-arts weight, head turns, dialogue gestures (`krita_animate_rig`).
+     - **On 1s (`step: 1`, 24 drawings/sec):** Fast action, whipping camera moves, rain/particles, kinetic smears, elemental FX (`krita_animate_sakuga_fx`), impact frames. Locked studio renders use `lockFrameRate: true` at 24fps.
+     - **On 2s (`step: 2`, 12 drawings/sec) — acting default:** Standard character acting, walks, dialogue gestures and head turns (`krita_animate_rig`), declared per element in the X-sheet. The timeline stays locked at 24fps; the render audit counts holds so declared cadence is never confused with a frame-rate drop.
      - **Moving Holds / 3s:** Emotional pauses, subtle breathing (`breathAmp`, `breathPeriod`), anticipation coils before explosive motion.
 4. **Color Script & Value Keys:**
    - Map the entire sequence as a horizontal strip of small color/lighting keys showing the emotional temperature arc:
@@ -80,7 +80,7 @@ For every high-energy gesture or combat beat, direct the exact 4-phase rhythm:
 ## 4.5 Pre-Scene 1:1 Krita Asset Gate (Mandatory Before `scenes/`)
 Before creating or animating any `scenes/scene_XX.kra` file:
 1. Ensure every cast character (`assets/characters/<name>/`) and environment (`assets/environments/<name>/`) has been saved locally.
-2. If any character or environment uses a **user-provided reference** or **generated reference (`image-generator`)**, verify it has been **traced 1:1 into Krita** (`krita_trace_reference_layers` for characters/props; Z-depth plane decomposition `01_Sky`..`04_Foreground_Props` for environments), verified via zoomed `krita_compare_reference` (`inkEdgeF1 >= 0.90`), and exported as `.kra` + `parts/*.png` / `planes/*.png` inside the Krita asset folder.
+2. If any character or environment uses a **user-provided reference** or **generated reference (`image-generator`)**, verify it has been **traced 1:1 into Krita** (`krita_trace_reference_layers` with `manifestPath` for characters/props; Z-depth decomposition `01_Sky`..`04_Foreground_Props` for environments), locked via zoomed `krita_compare_reference` with the same manifest (`inkEdgeF1 >= 0.90`, `IoU >= 0.92` — enforced: pass `referenceManifests` to `krita_validate_project` and `krita_render_animation` with `requireReferenceGate: true`; failing manifests refuse render), and saved as layered `.kra` + `manifest.json` inside the Krita asset folder (no PNG parts as authoring source).
 
 ---
 

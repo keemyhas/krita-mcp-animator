@@ -365,7 +365,7 @@ async function main() {
 
       const listResp = responses.get(2);
       const tools = listResp.result.tools;
-      assert.equal(tools.length, 40, "expected 40 tools in default mode");
+      assert.equal(tools.length, 51, "expected 51 tools in default mode");
       assert.ok(
         !tools.some((t) => t.name === "krita_execute_python"),
         "krita_execute_python must not be listed when python disabled"
@@ -522,7 +522,7 @@ async function main() {
 
       const listResp = responses.get(2);
       const tools = listResp.result.tools;
-      assert.equal(tools.length, 41, "expected 41 tools when python enabled");
+      assert.equal(tools.length, 52, "expected 52 tools when python enabled");
       assert.ok(
         tools.some((t) => t.name === "krita_execute_python"),
         "krita_execute_python must be listed when python enabled"

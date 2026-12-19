@@ -2,6 +2,16 @@
 
 All notable changes to `krita-mcp-animator` are documented here.
 
+## [1.5.5] - 2026-12-19
+
+### Added
+- **Full studio pipeline (51 default tools):** storyboard ingest (`krita_ingest_storyboard`, files or live Storyboard Docker), shot scaffolding with real File Layers/Transform Masks/Colorize Mask (`krita_create_shot`), 1:1 trace lock with SHA-256 tamper detection (`krita_trace_reference_layers` / `krita_compare_reference`), palette-snapped colorize (`krita_colorize_fill`), async rig jobs + foot-skate QA in `krita_validate_project`, EXR pass companions (`krita_export_passes` `format:"exr"`), ffmpeg pass compositor with ProRes4444/WebM-alpha delivery (`krita_composite_passes`), HTML review pages (`krita_build_review_page`), EDL export (`krita_export_edl`), Blender comp builder (`krita_build_blender_comp`), headless render farm (`krita_render_headless`), content-bounds layer crop (`krita_crop_layers`), and `krita_inbetween` for X-sheet cadence in-betweening.
+- Curve/motion craft: Chaikin/Catmull-Rom/Bézier easings, spatial path sampling, tangent-jump & velocity-spike QA, polygon morphing, closed-shape contour tracing.
+
+### Known limitations
+- Grayscale conversion via `Node.setColorSpace` is rejected on Krita 5.3.1 (warned per layer; manual GUI conversion works).
+- Blender 5.x removed compositor Mix/Math nodes — Multiply stages are skipped with reasons in the builder report; the ffmpeg compositor is the reference path.
+
 ## [1.5.2] - 2026-12-16
 
 ### Added

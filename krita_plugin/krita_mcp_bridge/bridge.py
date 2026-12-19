@@ -32,6 +32,7 @@ from PyQt5.QtGui import (
     QPen,
     QBrush,
     QFont,
+    QFontMetrics,
     QLinearGradient,
     QRadialGradient,
     QPolygonF,
@@ -49,7 +50,7 @@ import PyQt5.QtWidgets as QtWidgets
 
 HOST = "127.0.0.1"
 PORT = 5678
-BRIDGE_VERSION = "1.5.2"
+BRIDGE_VERSION = "1.5.5"
 MAIN_THREAD_TIMEOUT = 120.0
 TIMER_INTERVAL_MS = 20
 
@@ -73,6 +74,13 @@ try:
         validate_project as _qa_validate_project,
     )
     from .render_jobs import RenderJobManager
+    from .curve_ops import (
+        normalize_command as _normalize_curve_command,
+        evaluate_easing as _curve_evaluate_easing,
+        fit_text_size as _fit_text_size,
+    )
+    from .pass_export import PassExportManager
+    from .rig_jobs import RigJobManager
 except Exception:
     from safety import (
         BridgeHttpError,
@@ -93,11 +101,20 @@ except Exception:
         validate_project as _qa_validate_project,
     )
     from render_jobs import RenderJobManager
+    from curve_ops import (
+        normalize_command as _normalize_curve_command,
+        evaluate_easing as _curve_evaluate_easing,
+        fit_text_size as _fit_text_size,
+    )
+    from pass_export import PassExportManager
+    from rig_jobs import RigJobManager
 
 _CHECKPOINT_MANAGER = CheckpointManager()
 _PYTHON_GATE = PythonExecutionGate()
 _COMPARE_STORE = CanvasCompareStore()
 _RENDER_MANAGER = RenderJobManager()
+_PASS_MANAGER = PassExportManager()
+_RIG_MANAGER = RigJobManager()
 
 
 @contextlib.contextmanager
@@ -1274,6 +1291,14 @@ def _draw_svg(layerName, svg, clear):
 def _apply_paint_commands(painter, commands):
     for cmd in commands:
         ctype = cmd.get("type")
+        # C1 curve helpers: rewrite smooth/bezier/arc/spiral commands (and the
+        # generic `smooth` flag) into plain polyline/polygon/path commands.
+        if ctype in ("smooth_polyline", "smoothed_polygon", "bezier", "arc", "spiral") or cmd.get("smooth"):
+            try:
+                cmd = _normalize_curve_command(cmd)
+            except ValueError as exc:
+                raise BridgeHttpError(400, str(exc))
+            ctype = cmd.get("type")
         if ctype == "fill":
             color = parse_qcolor(cmd.get("color", "#000000"))
             painter.fillRect(painter.viewport(), color)
@@ -1636,7 +1661,22 @@ def _apply_paint_commands(painter, commands):
             size = int(cmd.get("size", 32))
             bold = bool(cmd.get("bold", False))
             font = QFont(font_family, size)
+            if cmd.get("sizePx") is not None:
+                # Exact canvas-pixel em size (W6): bypass point-size DPI scaling
+                # (legacy `size` is points and renders ~1.3-1.9x larger).
+                font.setPixelSize(max(1, int(cmd.get("sizePx"))))
             font.setBold(bold)
+            if cmd.get("maxWidth"):
+                # Auto-fit: shrink (never grow) so the measured text fits.
+                try:
+                    _fm = QFontMetrics(font)
+                    _adv = _fm.horizontalAdvance(text) if hasattr(_fm, "horizontalAdvance") else _fm.width(text)
+                    if cmd.get("sizePx") is not None:
+                        font.setPixelSize(max(1, int(round(_fit_text_size(font.pixelSize(), _adv, float(cmd.get("maxWidth")))))))
+                    else:
+                        font.setPointSizeF(max(1.0, _fit_text_size(font.pointSizeF(), _adv, float(cmd.get("maxWidth")))))
+                except Exception:
+                    pass
             painter.setFont(font)
             painter.setPen(QPen(color))
             painter.setBrush(Qt.NoBrush)
@@ -1818,33 +1858,11 @@ def _animation_draw_frame(layerName, frame, clear, commands):
 
 
 def _ease(t, mode="ease_in_out"):
-    t = max(0.0, min(1.0, float(t)))
-    m = (mode or "ease_in_out").lower()
-    if m == "linear":
-        return t
-    if m == "ease_in":
-        return t * t
-    if m == "ease_out":
-        return 1.0 - (1.0 - t) * (1.0 - t)
-    if m == "ease_in_out":
-        return 2.0 * t * t if t < 0.5 else 1.0 - ((-2.0 * t + 2.0) ** 2) / 2.0
-    if m == "overshoot":
-        c1 = 1.70158
-        c3 = c1 + 1.0
-        return 1.0 + c3 * ((t - 1.0) ** 3) + c1 * ((t - 1.0) ** 2)
-    if m == "bounce":
-        n1, d1 = 7.5625, 2.75
-        if t < 1.0 / d1:
-            return n1 * t * t
-        if t < 2.0 / d1:
-            t -= 1.5 / d1
-            return n1 * t * t + 0.75
-        if t < 2.5 / d1:
-            t -= 2.25 / d1
-            return n1 * t * t + 0.9375
-        t -= 2.625 / d1
-        return n1 * t * t + 0.984375
-    return t
+    # M1: single easing evaluator in curve_ops. Legacy string modes keep
+    # byte-identical outputs; dict specs ({"bezier": ...}) and *_bezier
+    # presets are additive. ctx["ease"] consumers (rig/camera) gain dict
+    # support transparently by passing the spec through.
+    return _curve_evaluate_easing(mode, t)
 
 
 def _animation_tween(layerName, startFrame, endFrame, commands, fromTransform, toTransform, easing, pivot, clear, step):
@@ -2275,19 +2293,563 @@ def _handle_animation_render_offthread(dispatcher, payload):
     outDir = payload.get("outDir")
     if not outDir:
         raise BridgeHttpError(400, "Missing 'outDir'")
+    export_mp4 = payload.get("exportMp4")
+    export_gif = payload.get("exportGif")
+    # S4 default: stream raw frames Krita -> ffmpeg stdin (no PNG sequence on
+    # disk) whenever an MP4 is requested. Falls back to classic PNG mode for
+    # GIF/encodeOnly/resume/keepPngFrames, or when ffmpeg is unavailable.
+    stream_pipe = payload.get("streamPipe")
+    if stream_pipe is None:
+        import shutil as _shutil
+        stream_pipe = bool(
+            export_mp4 and not export_gif and not payload.get("encodeOnly")
+            and not payload.get("skipExistingFrames") and not payload.get("keepPngFrames")
+            and _shutil.which("ffmpeg")
+        )
+    else:
+        stream_pipe = bool(stream_pipe)
     return _RENDER_MANAGER.start_render(
         _bridge_ctx(dispatcher=dispatcher),
         out_dir=outDir,
         prefix=payload.get("prefix", "frame_"),
         start_frame=payload.get("startFrame"),
         end_frame=payload.get("endFrame"),
-        export_mp4=payload.get("exportMp4"),
-        export_gif=payload.get("exportGif"),
+        export_mp4=export_mp4,
+        export_gif=export_gif,
         gif_width=payload.get("gifWidth"),
         async_mode=bool(payload.get("async", False)),
         skip_existing_frames=bool(payload.get("skipExistingFrames", False)),
         encode_only=bool(payload.get("encodeOnly", False)),
+        reference_manifests=payload.get("referenceManifests"),
+        require_reference_gate=bool(payload.get("requireReferenceGate", False)),
+        min_ink_f1=payload.get("minInkF1"),
+        min_iou=payload.get("minIoU"),
+        lock_fps=bool(payload.get("lockFrameRate", False)),
+        expected_fps=float(payload.get("expectedFps", 24) or 24),
+        stream_pipe=stream_pipe,
+        keep_png_frames=bool(payload.get("keepPngFrames", False)),
+        allow_frame_gaps=bool(payload.get("allowFrameGaps", False)),
+        mp4_crf=int(payload.get("mp4Crf", 14) or 14),
+        mp4_preset=str(payload.get("mp4Preset", "slow") or "slow"),
+        crop_x=int(payload.get("cropX", 0) or 0),
+        crop_y=int(payload.get("cropY", 0) or 0),
+        crop_w=payload.get("cropWidth"),
+        crop_h=payload.get("cropHeight"),
     )
+
+
+def _handle_pass_export_offthread(dispatcher, payload):
+    out_root = payload.get("outRoot")
+    if not out_root:
+        raise BridgeHttpError(400, "Missing 'outRoot'")
+    return _PASS_MANAGER.start(
+        _bridge_ctx(dispatcher=dispatcher),
+        out_root=out_root,
+        passes_cfg=payload.get("passes"),
+        shot_id=str(payload.get("shotId", "SC01_SH010") or "SC01_SH010"),
+        start_frame=payload.get("startFrame"),
+        end_frame=payload.get("endFrame"),
+        one_based=bool(payload.get("oneBased", True)),
+        wait=bool(payload.get("wait", False)),
+        bit_depth=int(payload.get("bitDepth", 8) or 8),
+        fmt=str(payload.get("format", "png") or "png"),
+    )
+
+
+def _try_set_passthrough_off(node):
+    for meth in ("setPassThroughMode", "setPassThrough"):
+        fn = getattr(node, meth, None)
+        if callable(fn):
+            try:
+                fn(False)
+                return True
+            except Exception:
+                continue
+    return False
+
+
+def _try_create_transform_mask(parent_node, doc=None, name="Transform Mask"):
+    # Krita 5 Document API: doc.createTransformMask(name) -> TransformMask,
+    # then attach under the parent node via addChildNode (verified in docs).
+    if doc is not None:
+        fn = getattr(doc, "createTransformMask", None)
+        if callable(fn):
+            try:
+                mask = fn(name)
+            except Exception:
+                mask = None
+            if mask is not None:
+                try:
+                    if parent_node is not None and hasattr(parent_node, "addChildNode"):
+                        parent_node.addChildNode(mask, None)
+                except Exception:
+                    pass
+                return mask
+    # Fallback: legacy node-receiver spellings.
+    for meth in ("createTransformMask", "addTransformMask"):
+        fn = getattr(parent_node, meth, None) if parent_node is not None else None
+        if callable(fn):
+            try:
+                return fn()
+            except Exception:
+                continue
+    return None
+
+
+def _try_grayscale(node, doc):
+    # Krita Node API (docs): setColorSpace(colorModel, colorDepth, colorProfile)
+    # converts the node in place and returns bool. The valid GRAYA/U8 profile
+    # name is install-specific, so enumerate Krita.profiles() first (gray-ish
+    # names first, then every registered profile), verifying via colorModel().
+    fn = getattr(node, "setColorSpace", None)
+    if callable(fn):
+        candidates = []
+        try:
+            _app = Krita.instance()
+            _profiles_fn = getattr(_app, "profiles", None)
+            if callable(_profiles_fn):
+                try:
+                    _plist = _profiles_fn()
+                except Exception:
+                    _plist = []
+                _names = []
+                for _p in (_plist or []):
+                    if isinstance(_p, str):
+                        _names.append(_p)
+                    else:
+                        for _getter in ("name", "id"):
+                            _g = getattr(_p, _getter, None)
+                            if callable(_g):
+                                try:
+                                    _names.append(str(_g()))
+                                    break
+                                except Exception:
+                                    continue
+                candidates.extend(n for n in _names if "gray" in n.lower() or "grey" in n.lower())
+                candidates.extend(n for n in _names if n not in candidates)
+        except Exception:
+            pass
+        candidates.extend(p for p in ("", "GrayA", "Grayscale", "Gray.8", "Generic GRAYA", "GRAYA")
+                          if p not in candidates)
+        for profile in candidates:
+            try:
+                ok = fn("GRAYA", "U8", profile)
+            except Exception:
+                continue
+            if ok:
+                try:
+                    if str(node.colorModel()).upper().startswith("GRAY"):
+                        return True
+                except Exception:
+                    return True
+    # Fallback spellings (older/other builds); report honestly on failure.
+    for obj, meth in ((node, "convertToColorSpace"), (doc, "convertColorSpace")):
+        fn2 = getattr(obj, meth, None) if obj is not None else None
+        if callable(fn2):
+            for args in (("GRAYA",), (node, "GRAYA")):
+                try:
+                    fn2(*args)
+                    return True
+                except Exception:
+                    continue
+    return False
+
+
+def _handle_shot_create(payload):
+    try:
+        from .shot_scaffold import build_shot_plan
+    except Exception:
+        from shot_scaffold import build_shot_plan  # type: ignore
+
+    try:
+        plan = build_shot_plan(
+            payload.get("projectRoot"),
+            scene_id=payload.get("sceneId", "SC01"),
+            shot_id=payload.get("shotId", "SH010"),
+            stage=payload.get("stage", "LAY"),
+            version=payload.get("version", 1),
+            char_id=payload.get("charId", "CHAR_A"),
+            delivery_width=payload.get("deliveryWidth", 1920),
+            delivery_height=payload.get("deliveryHeight", 1080),
+            overscan_pct=payload.get("overscanPct", 15),
+            fps=payload.get("fps", 24),
+            frame_count=payload.get("frameCount", 192),
+            dpi=payload.get("dpi", 150),
+            ocio_config=payload.get("ocioConfig", ""),
+        )
+    except ValueError as exc:
+        raise BridgeHttpError(400, str(exc))
+
+    warnings = []
+    try:
+        _cm_path = os.path.join(plan["projectRoot"], "01_ASSETS", "color_management.json")
+        os.makedirs(os.path.dirname(_cm_path), exist_ok=True)
+        with open(_cm_path, "w", encoding="utf-8") as _fh:
+            json.dump(plan.get("colorManagement", {}), _fh, indent=2)
+    except Exception as exc:
+        warnings.append(f"color_management.json write failed: {exc}")
+    for folder in plan["folders"]:
+        try:
+            os.makedirs(folder, exist_ok=True)
+        except Exception as exc:
+            warnings.append(f"folder {folder}: {exc}")
+
+    _handle_document_create({
+        "name": plan["docName"],
+        "width": plan["canvas"]["width"],
+        "height": plan["canvas"]["height"],
+        "resolution": plan["canvas"]["dpi"],
+        "bgColor": "#FFFFFF",
+    })
+    doc = _get_active_doc()
+    if doc is None:
+        raise BridgeHttpError(404, "No active document after create")
+
+    by_name = {}
+    created = []
+    char_id = plan["charId"]
+    passthrough_groups = {
+        "03_%s" % char_id, "%s_LINE_GROUP" % char_id,
+        "%s_LIGHTING_GROUP" % char_id, "%s_COLOR_GROUP" % char_id,
+    }
+    for spec in plan["layers"]:
+        name = spec["name"]
+        parent = spec.get("parent")
+        is_tmask = spec.get("probe") == "transformmask"
+        if is_tmask:
+            parent_node = by_name.get(parent)
+            mask = _try_create_transform_mask(parent_node, doc, name) if parent_node is not None else None
+            if mask is not None:
+                try:
+                    if hasattr(mask, "setName"):
+                        mask.setName(name)
+                except Exception:
+                    pass
+                by_name[name] = mask
+                created.append(name)
+                continue
+            warnings.append(
+                f"{name}: Transform Mask API unavailable; placeholder paint layer created (hidden)")
+        layer_type = spec["type"]
+        node = None
+        if spec.get("probe") == "filelayer":
+            # W1: real File Layers via Document.createFileLayer (bridge manage
+            # create only supports paint/group/vector/fill types).
+            _bg_files = payload.get("bgFiles") or {}
+            _plane_key = {"BG_FG_Plane": "fg", "BG_Mid_Plane": "mid", "BG_Far_Plane": "far"}.get(name)
+            _fname = _bg_files.get(_plane_key) if _plane_key else None
+            if not _fname:
+                _fname = os.path.join(plan["projectRoot"], "01_ASSETS", "Backgrounds", name + ".png")
+            _create_fl = getattr(doc, "createFileLayer", None)
+            if callable(_create_fl):
+                for _args in ((name, str(_fname), "Bicubic"), (name, str(_fname), "smooth"),
+                              (name, str(_fname), "none"), (name, str(_fname))):
+                    try:
+                        node = _create_fl(*_args)
+                    except Exception:
+                        node = None
+                    if node is not None:
+                        break
+            if node is not None:
+                _parent_node = by_name.get(parent)
+                try:
+                    if _parent_node is not None and hasattr(_parent_node, "addChildNode"):
+                        _parent_node.addChildNode(node, None)
+                except Exception:
+                    pass
+            else:
+                warnings.append(f"{name}: File Layer unavailable via Document API; paint layer placeholder created")
+                layer_type = "paintlayer"
+        if node is None:
+            _handle_layer_manage({
+                "action": "create", "name": name, "layerType": layer_type,
+                "parentName": parent, "skipCheckpoint": True,
+            })
+            node = _find_layer(doc, name)
+        if node is None:
+            warnings.append(f"{name}: created layer not found after create")
+            continue
+        by_name[name] = node
+        created.append(name)
+        try:
+            _apply_layer_props(
+                node,
+                visible=spec["visible"],
+                opacity=spec["opacity"],
+                blendingMode=spec["blendingMode"],
+                inheritAlpha=spec["inheritAlpha"],
+                alphaLock=None,
+                colorLabel=spec["colorLabel"] or None,
+            )
+        except Exception as exc:
+            warnings.append(f"{name}: apply props failed: {exc}")
+        if spec.get("probe") == "grayscale":
+            if not _try_grayscale(node, doc):
+                warnings.append(f"{name}: grayscale conversion unavailable via API (left RGBA)")
+        # colorizemask probe resolved in the post-pass below (real mask
+        # attached to Flats_Body_Base via Document.createColorizeMask).
+
+    # W1: real Colorize Mask on the flats base via Document API (post-pass,
+    # since Flats_Body_Base is created after AutoFill_Work in plan order).
+    if any(s.get("probe") == "colorizemask" for s in plan["layers"]):
+        _cmask = None
+        _ccf = getattr(doc, "createColorizeMask", None)
+        if callable(_ccf):
+            try:
+                _cmask = _ccf("ColorizeMask")
+            except Exception:
+                _cmask = None
+        _flats = by_name.get("Flats_Body_Base")
+        if _cmask is not None and _flats is not None:
+            try:
+                _flats.addChildNode(_cmask, None)
+                created.append("ColorizeMask")
+            except Exception as exc:
+                warnings.append(f"Colorize Mask attach failed: {exc}")
+        else:
+            warnings.append("Colorize Mask unavailable via Document API; AutoFill_Work paint layer only")
+
+    for gname in passthrough_groups:
+        node = by_name.get(gname)
+        if node is not None and not _try_set_passthrough_off(node):
+            warnings.append(f"{gname}: pass-through toggle unavailable via API (set Pass-Through OFF manually)")
+
+    # Camera crop box (vector rect showing the delivery frame inside overscan)
+    try:
+        cb = plan["cropBox"]
+        svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{plan["canvas"]["width"]}" '
+            f'height="{plan["canvas"]["height"]}">'
+            f'<rect x="{cb["x"]}" y="{cb["y"]}" width="{cb["width"]}" height="{cb["height"]}" '
+            f'fill="none" stroke="#FF00FF" stroke-width="5"/></svg>'
+        )
+        _draw_svg("Camera_CropBox", svg, True)
+    except Exception as exc:
+        warnings.append(f"Camera_CropBox draw failed: {exc}")
+
+    # Color-script palette swatches in the guides layer
+    try:
+        palette = payload.get("palette") or ["#230510", "#800020", "#FFC42E", "#FAEDD1", "#2A5AAB", "#3FA34D"]
+        cmds = []
+        sx = plan["cropBox"]["x"] + 24
+        sy = plan["cropBox"]["y"] + 24
+        for i, hexcol in enumerate(palette[:12]):
+            cmds.append({"type": "rect", "x": sx + i * 96, "y": sy, "w": 80, "h": 80,
+                         "fill": str(hexcol), "stroke": "#230510", "strokeWidth": 2})
+        _draw_raster("ColorScript_Palette_Ref", True, cmds)
+    except Exception as exc:
+        warnings.append(f"ColorScript swatches failed: {exc}")
+
+    # Enable animation only after the hierarchy exists (setup would otherwise
+    # create same-named root paint layers for missing entries).
+    try:
+        _handle_animation_setup({
+            "fps": plan["fps"], "startFrame": 0,
+            "endFrame": plan["frameCount"] - 1,
+            "animatedLayers": plan["animatedLayers"],
+            "skipCheckpoint": True,
+        })
+    except Exception as exc:
+        warnings.append(f"animation setup failed: {exc}")
+
+    try:
+        _handle_document_export({"path": plan["kraPath"], "format": "kra"})
+    except Exception as exc:
+        warnings.append(f"kra export failed: {exc}")
+
+    return {
+        "ok": True,
+        "docName": plan["docName"],
+        "kraPath": plan["kraPath"],
+        "canvas": plan["canvas"],
+        "cropBox": plan["cropBox"],
+        "shotDir": plan["shotDir"],
+        "foldersCreated": len(plan["folders"]),
+        "layersCreated": created,
+        "colorManagement": plan.get("colorManagement", {}),
+        "warnings": warnings,
+    }
+
+
+def _handle_animation_rig_offthread(dispatcher, payload):
+    # Rig needs the STUDIO ctx (ease/draw/anim-layer factory), not just the
+    # generic bridge ctx - merge both (studio keys win), checkpoint like sync.
+    ctx = _bridge_ctx(dispatcher=dispatcher)
+    ctx.update(_studio_ctx())
+    try:
+        ctx["maybe_auto_checkpoint"](_get_active_doc(), "animate_rig", force=True,
+                                      skip=bool((payload or {}).get("skipCheckpoint", False)))
+    except Exception:
+        pass
+    return _RIG_MANAGER.start(ctx, payload,
+                              wait=bool(payload.get("wait", False)))
+
+
+def _handle_storyboard_read(payload):
+    """Read Krita's Storyboard Docker model (scene names/durations/comments)
+    from the active document and optionally capture each scene-start frame
+    as a panel PNG. Runs on the main thread via _dispatch."""
+    app = Krita.instance()
+    docker = None
+    try:
+        for w in app.dockers():
+            if w.objectName() == "StoryboardDocker":
+                docker = w
+                break
+    except Exception:
+        docker = None
+    if docker is None:
+        return {"ok": True, "scenes": [], "warning": "Storyboard Docker not found"}
+    try:
+        view = docker.findChild(QtWidgets.QListView, "sceneView")
+    except Exception:
+        view = None
+    if view is None:
+        return {"ok": True, "scenes": [], "warning": "Storyboard sceneView not found"}
+
+    doc = _get_active_doc()
+    fps = int(payload.get("fps") or (doc.framesPerSecond() if doc else 24) or 24)
+    unit = str(payload.get("durationUnit") or "auto")
+    out_dir = payload.get("outDir")
+    model = view.model()
+    orig_frame = doc.currentTime() if doc is not None else 0
+    scenes = []
+    cursor = 0
+    try:
+        for r in range(model.rowCount()):
+            def _cell(col, _r=r):
+                try:
+                    idx = model.index(col, 0, model.index(_r, 0))
+                    v = model.data(idx)
+                    if v is None:
+                        v = model.data(model.index(_r, col))
+                    return v
+                except Exception:
+                    return None
+
+            name = _cell(2)
+            dur_raw = _cell(1)
+            comments = []
+            for col in (3, 4, 5):
+                cv = _cell(col)
+                if isinstance(cv, str) and cv.strip():
+                    comments.append(cv.strip())
+            try:
+                dur_val = float(dur_raw)
+            except Exception:
+                dur_val = 0.0
+            if unit == "seconds" or (unit == "auto" and isinstance(dur_raw, float) and dur_val <= 300):
+                dur_frames = max(1, int(round(dur_val * fps)))
+            else:
+                dur_frames = max(1, int(round(dur_val)))
+
+            panel_path = None
+            if out_dir and doc is not None:
+                try:
+                    doc.setCurrentTime(cursor)
+                    doc.refreshProjection()
+                    doc.waitForDone()
+                    img = doc.projection(0, 0, doc.width(), doc.height())
+                    safe = "".join(c if str(c).isalnum() else "_" for char in str(name or ("scene%d" % r)) for c in [char])[:40] or ("scene%d" % r)
+                    os.makedirs(str(out_dir), exist_ok=True)
+                    panel_path = os.path.join(str(out_dir), "panel_%02d_%s.png" % (r, safe))
+                    if img is not None and hasattr(img, "save"):
+                        if not img.save(panel_path, "PNG"):
+                            panel_path = None
+                    else:
+                        panel_path = None
+                except Exception:
+                    panel_path = None
+
+            scenes.append({
+                "name": str(name or ("Scene%d" % (r + 1))),
+                "durationFrames": dur_frames,
+                "durationSec": round(dur_frames / float(fps), 3),
+                "startFrame": cursor,
+                "dialogue": " ".join(comments),
+                "panelPath": panel_path,
+            })
+            cursor += dur_frames
+    finally:
+        if doc is not None:
+            try:
+                doc.setCurrentTime(orig_frame)
+            except Exception:
+                pass
+    return {"ok": True, "fps": fps, "scenes": scenes}
+
+
+def _handle_crop_layers(payload):
+    """Crop paint layers to their content bounds (P5 memory hygiene).
+
+    Destructive to off-canvas pixels outside bounds+padding, so it
+    auto-checkpoints first (unless skipCheckpoint). Uses Node.cropNode(x,y,w,h)
+    with width/height semantics; verified live against bounds() after crop.
+    Returns per-layer {name, before, after} bounds + warnings."""
+    ctx = _bridge_ctx()
+    cp = ctx["maybe_auto_checkpoint"](_get_active_doc(), "crop_layers", force=True,
+                                       skip=bool(payload.get("skipCheckpoint", False)))
+    doc = _get_active_doc()
+    if doc is None:
+        raise BridgeHttpError(404, "No active document")
+    padding = max(0, int(payload.get("padding", 0) or 0))
+    names = payload.get("layerNames") or []
+
+    def _walk(node):
+        out = []
+        try:
+            children = node.childNodes() or []
+        except Exception:
+            children = []
+        for child in children:
+            out.append(child)
+            out.extend(_walk(child))
+        return out
+
+    targets = []
+    if names:
+        for nm in names:
+            node = _find_layer(doc, str(nm))
+            if node is not None:
+                targets.append(node)
+    else:
+        for node in _walk(doc.rootNode()):
+            try:
+                if node.type() == "paintlayer":
+                    targets.append(node)
+            except Exception:
+                continue
+
+    results = []
+    warnings = []
+    for node in targets:
+        nm = node.name()
+        try:
+            b = node.bounds()
+            before = {"x": int(b.x()), "y": int(b.y()), "width": int(b.width()), "height": int(b.height())}
+            if b.isEmpty() or (b.width() <= 0 and b.height() <= 0):
+                results.append({"name": nm, "skipped": "empty bounds"})
+                continue
+            x = max(0, before["x"] - padding)
+            y = max(0, before["y"] - padding)
+            w = min(doc.width() - x, before["width"] + padding * 2)
+            h = min(doc.height() - y, before["height"] + padding * 2)
+            if w <= 0 or h <= 0 or (x == before["x"] and y == before["y"]
+                                    and w == before["width"] and h == before["height"]):
+                results.append({"name": nm, "skipped": "already cropped", "before": before})
+                continue
+            node.cropNode(int(x), int(y), int(w), int(h))
+            b2 = node.bounds()
+            after = {"x": int(b2.x()), "y": int(b2.y()), "width": int(b2.width()), "height": int(b2.height())}
+            results.append({"name": nm, "before": before, "after": after})
+        except Exception as exc:
+            warnings.append(f"{nm}: crop failed: {exc}")
+    try:
+        doc.refreshProjection()
+        doc.waitForDone()
+    except Exception:
+        pass
+    return _attach_auto_cp({"ok": True, "results": results, "warnings": warnings}, cp)
 
 
 def _handle_animation_contact_sheet(payload):
@@ -2565,6 +3127,9 @@ def _handle_project_validate(payload):
         expected_layers=payload.get("expectedLayers"),
         expected_frames=payload.get("expectedFrames"),
         expected_files=payload.get("expectedFiles"),
+        reference_manifests=payload.get("referenceManifests"),
+        curve_checks=payload.get("curveChecks"),
+        motion_checks=payload.get("motionChecks"),
     )
 
 
@@ -2658,6 +3223,15 @@ def _handle_check_silhouette(payload):
 
 
 def _handle_extract_sprite(payload):
+    # S1 locked workflow: PNG sprite extraction is legacy-only. References must
+    # be traced 1:1 into layered .kra masters via krita_trace_reference_layers.
+    if not payload.get("allowRasterExtraction"):
+        raise BridgeHttpError(
+            422,
+            "Locked workflow: direct PNG extraction (krita_extract_sprite) is disabled. "
+            "Trace the reference 1:1 with krita_trace_reference_layers + manifestPath instead, "
+            "or pass allowRasterExtraction:true for legacy projects.",
+        )
     src = payload.get("sourcePath")
     out = payload.get("outPath")
     if not src or not out:
@@ -2716,6 +3290,14 @@ def _handle_tile_pattern(payload):
 
 
 def _handle_layer_import_image(payload):
+    # S1 locked workflow: PNG/JPEG imports are legacy-only (see extract_sprite).
+    if not payload.get("allowRasterImport"):
+        raise BridgeHttpError(
+            422,
+            "Locked workflow: direct PNG/JPEG import (krita_import_image) is disabled. "
+            "Trace the reference 1:1 with krita_trace_reference_layers + manifestPath instead, "
+            "or pass allowRasterImport:true for legacy projects.",
+        )
     path = payload.get("path")
     if not path:
         raise RuntimeError("Missing 'path'")
@@ -2743,6 +3325,18 @@ def _handle_draw_svg(payload):
 
 
 def _handle_draw_raster(payload):
+    # S1 locked workflow: raster `image` commands are legacy-only at this entry
+    # point (batch/rig internal paths remain for existing legacy projects).
+    _cmds = payload.get("commands") or []
+    if not payload.get("allowRasterImport") and any(
+        isinstance(c, dict) and c.get("type") == "image" for c in _cmds
+    ):
+        raise BridgeHttpError(
+            422,
+            "Locked workflow: draw_raster image commands are disabled. "
+            "Use traced 1:1 .kra layers (krita_trace_reference_layers) instead, "
+            "or pass allowRasterImport:true for legacy projects.",
+        )
     return _draw_raster(
         payload.get("layerName", "Paint"),
         bool(payload.get("clear", False)),
@@ -2797,10 +3391,50 @@ def _handle_reference_compare(payload):
     return style_reference.compare_reference(doc, payload, layer_to_qimage_fn=_layer_to_qimage)
 
 
+def _handle_colorize_fill(payload):
+    from . import style_reference
+    doc = _get_active_doc()
+    return style_reference.colorize_fill(
+        doc, payload,
+        layer_to_qimage_fn=_layer_to_qimage,
+        write_qimage_to_layer_fn=_write_qimage_to_layer,
+    )
+
+
 def _handle_reference_trace_layers(payload):
     from . import style_reference
     doc = _get_active_doc()
-    return style_reference.decompose_reference_layers(doc, payload, write_qimage_to_layer_fn=_write_qimage_to_layer)
+    res = style_reference.decompose_reference_layers(doc, payload, write_qimage_to_layer_fn=_write_qimage_to_layer)
+    shapes = res.pop("vectorShapes", None) if isinstance(res, dict) else None
+    if shapes and doc is not None:
+        prefix = str(payload.get("layerPrefix", ""))
+        layer_names = []
+        try:
+            dw, dh = doc.width(), doc.height()
+            for gi, grp in enumerate(shapes):
+                hexcol = str(grp.get("color") or "#000000").lstrip("#")
+                lname = f"{prefix}06_Shapes_{gi}_{hexcol}"
+                body = "".join(
+                    f'<path d="{d}" fill="{grp.get("color")}" fill-rule="evenodd"/>'
+                    for d in (grp.get("paths") or [])
+                )
+                svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{dw}" height="{dh}" '
+                       f'viewBox="0 0 {dw} {dh}">{body}</svg>')
+                _draw_svg(lname, svg, True)
+                node = _find_layer(doc, lname)
+                if node is not None and hasattr(node, "setVisible"):
+                    node.setVisible(False)
+                layer_names.append(lname)
+            res["vectorShapeLayers"] = layer_names
+        except Exception as exc:
+            res["vectorShapeWarning"] = str(exc)
+    if shapes is not None and isinstance(res, dict):
+        res["vectorShapes"] = [
+            {"color": g.get("color"), "pathCount": g.get("pathCount"),
+             "pointCount": g.get("pointCount"), "paths": (g.get("paths") or [])[:20]}
+            for g in shapes
+        ]
+    return res
 
 
 def _handle_python_execute(payload):
@@ -2904,6 +3538,11 @@ class Handler(BaseHTTPRequestHandler):
             qs = parse_qs(query)
             job_id = qs.get("jobId", [None])[0]
             self._run_direct(_RENDER_MANAGER.get_status, job_id)
+        elif path == "/animation/pass_export/status":
+            from urllib.parse import parse_qs
+            qs = parse_qs(query)
+            job_id = qs.get("jobId", [None])[0]
+            self._run_direct(_PASS_MANAGER.get_status, job_id)
         else:
             self._send_json(404, {"ok": False, "error": "Not found: %s" % path})
 
@@ -2912,6 +3551,8 @@ class Handler(BaseHTTPRequestHandler):
         payload = self._read_json()
         if path == "/document/create":
             self._dispatch(_handle_document_create, payload)
+        elif path == "/shot/create":
+            self._dispatch(_handle_shot_create, payload)
         elif path == "/document/open":
             self._dispatch(_handle_document_open, payload)
         elif path == "/document/export":
@@ -2928,6 +3569,8 @@ class Handler(BaseHTTPRequestHandler):
             self._dispatch(_handle_canvas_compare, payload)
         elif path == "/canvas/check_silhouette":
             self._dispatch(_handle_check_silhouette, payload)
+        elif path == "/canvas/colorize_fill":
+            self._dispatch(_handle_colorize_fill, payload)
         elif path == "/canvas/composite_grade":
             self._dispatch(_handle_composite_grade, payload)
         elif path == "/sprite/extract":
@@ -2972,6 +3615,22 @@ class Handler(BaseHTTPRequestHandler):
             self._run_direct(_RENDER_MANAGER.get_status, payload.get("jobId"))
         elif path == "/animation/render/cancel":
             self._run_direct(_RENDER_MANAGER.cancel, payload.get("jobId"))
+        elif path == "/animation/pass_export":
+            self._run_direct(_handle_pass_export_offthread, self.dispatcher, payload)
+        elif path == "/animation/pass_export/status":
+            self._run_direct(_PASS_MANAGER.get_status, payload.get("jobId"))
+        elif path == "/animation/pass_export/cancel":
+            self._run_direct(_PASS_MANAGER.cancel, payload.get("jobId"))
+        elif path == "/animation/rig/start":
+            self._run_direct(_handle_animation_rig_offthread, self.dispatcher, payload)
+        elif path == "/animation/rig/status":
+            self._run_direct(_RIG_MANAGER.get_status, payload.get("jobId"))
+        elif path == "/animation/rig/cancel":
+            self._run_direct(_RIG_MANAGER.cancel, payload.get("jobId"))
+        elif path == "/storyboard/read":
+            self._dispatch(_handle_storyboard_read, payload)
+        elif path == "/layer/crop_content":
+            self._dispatch(_handle_crop_layers, payload)
         elif path == "/animation/rig":
             self._dispatch(_handle_animation_rig, payload)
         elif path == "/animation/lipsync":

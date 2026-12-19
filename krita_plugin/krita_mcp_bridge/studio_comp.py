@@ -8,17 +8,30 @@ Colored Line Art Nuru-sen, Halftones, RGB Split, 35mm Grain) for Krita 5 MCP.
 import math
 import random
 
-from PyQt5.QtCore import QPointF, QRectF, Qt
-from PyQt5.QtGui import (
-    QBrush,
-    QColor,
-    QImage,
-    QLinearGradient,
-    QPainter,
-    QPen,
-    QPolygonF,
-    QRadialGradient,
-)
+try:
+    from PyQt5.QtCore import QPointF, QRectF, Qt
+    from PyQt5.QtGui import (
+        QBrush,
+        QColor,
+        QImage,
+        QLinearGradient,
+        QPainter,
+        QPen,
+        QPolygonF,
+        QRadialGradient,
+    )
+except Exception:  # pure helpers remain importable/testable without Qt
+    QPointF = QRectF = Qt = QBrush = QColor = QImage = QLinearGradient = None
+    QPainter = QPen = QPolygonF = QRadialGradient = None
+
+try:
+    from .curve_ops import catmull_rom_value as _cr_value, sample_spatial_path as _sample_path
+except Exception:
+    try:
+        from curve_ops import catmull_rom_value as _cr_value, sample_spatial_path as _sample_path
+    except Exception:
+        _cr_value = None
+        _sample_path = None
 
 
 def _clamp(v, lo, hi):
@@ -252,15 +265,27 @@ def _sample_camera(keyframes, frame, ease_fn):
     if not keyframes:
         return default
     kfs = sorted(keyframes, key=lambda k: int(k.get("frame", 0)))
+
+    def _apply_path(out):
+        spec = next((k.get("path") for k in kfs if k.get("path")), None)
+        if spec and _sample_path is not None:
+            try:
+                out["x"], out["y"] = _sample_path(spec, frame)
+            except Exception:
+                pass
+        return out
+
     if frame <= int(kfs[0].get("frame", 0)):
-        return {k: float(kfs[0].get(k, v)) for k, v in default.items()}
+        return _apply_path({k: float(kfs[0].get(k, v)) for k, v in default.items()})
     if frame >= int(kfs[-1].get("frame", 0)):
-        return {k: float(kfs[-1].get(k, v)) for k, v in default.items()}
+        return _apply_path({k: float(kfs[-1].get(k, v)) for k, v in default.items()})
 
     p0, p1 = kfs[0], kfs[-1]
+    seg_i = 0
     for i in range(len(kfs) - 1):
         if int(kfs[i].get("frame", 0)) <= frame <= int(kfs[i + 1].get("frame", 0)):
             p0, p1 = kfs[i], kfs[i + 1]
+            seg_i = i
             break
 
     f0, f1 = int(p0.get("frame", 0)), int(p1.get("frame", 0))
@@ -268,12 +293,32 @@ def _sample_camera(keyframes, frame, ease_fn):
     easing = p1.get("easing") or p0.get("easing") or "ease_in_out"
     u = (0.0 if frame < f1 else 1.0) if str(easing).lower() == "stepped" else ease_fn((frame - f0) / float(span), easing)
 
+    # M1 temporal curves: curve:"catmull" on any key -> Catmull-Rom-in-time
+    # per channel over carry-forward-filled series (C1 velocity continuity).
+    if _cr_value is not None and any(str(k.get("curve", "")).lower() == "catmull" for k in kfs):
+        out = {}
+        for k, dv in default.items():
+            series = []
+            last = dv
+            for kk in kfs:
+                if k in kk:
+                    last = float(kk[k])
+                series.append(last)
+
+            def _sv(j, _s=series):
+                return _s[max(0, min(len(_s) - 1, j))]
+
+            out[k] = _cr_value(_sv(seg_i - 1), _sv(seg_i), _sv(seg_i + 1), _sv(seg_i + 2),
+                                (frame - f0) / float(span))
+        out["zoom"] = max(0.05, out["zoom"])
+        return _apply_path(out)
+
     out = {}
     for k, dv in default.items():
         v0 = float(p0.get(k, dv))
         v1 = float(p1.get(k, v0))
         out[k] = _lerp(v0, v1, u)
-    return out
+    return _apply_path(out)
 
 
 def animate_camera(ctx, payload):

@@ -10,5 +10,6 @@ examples/out/
 test-out/
 rogue_reflection/
 rogue_reflection_studio/
+graphify-out/
 .DS_Store
 Thumbs.db

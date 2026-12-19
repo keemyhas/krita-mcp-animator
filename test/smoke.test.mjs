@@ -15,6 +15,10 @@ const renderJobsPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "r
 const studioRigPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "studio_rig.py");
 const studioCompPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "studio_comp.py");
 const sakugaFxPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "sakuga_fx.py");
+const curveOpsPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "curve_ops.py");
+const passExportPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "pass_export.py");
+const shotScaffoldPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "shot_scaffold.py");
+const fillOpsPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "fill_ops.py");
 
 // 1. Node syntax check + setup dry-run check
 execFileSync(process.execPath, ["--check", serverPath], { stdio: "inherit" });
@@ -29,10 +33,10 @@ for (const pyBin of ["python3", "python"]) {
   try {
     execFileSync(
       pyBin,
-      ["-m", "py_compile", bridgePath, safetyPath, layerAnimPath, visualQaPath, renderJobsPath, studioRigPath, studioCompPath, sakugaFxPath],
+      ["-m", "py_compile", bridgePath, safetyPath, layerAnimPath, visualQaPath, renderJobsPath, studioRigPath, studioCompPath, sakugaFxPath, curveOpsPath, passExportPath, shotScaffoldPath, fillOpsPath],
       { stdio: "pipe" }
     );
-    console.log(`[PASS] all 8 Krita bridge Python modules syntax valid (${pyBin})`);
+    console.log(`[PASS] all 12 Krita bridge Python modules syntax valid (${pyBin})`);
     pyChecked = true;
     break;
   } catch {
@@ -93,7 +97,7 @@ assert.equal(responses[0].result.serverInfo.name, "krita-mcp-animator");
 assert.deepEqual(responses[1].result, {});
 
 const tools = responses[2].result.tools;
-assert.equal(tools.length, 40, `Expected 40 default MCP tools (Python opt-in hidden), got ${tools.length}`);
+assert.equal(tools.length, 51, `Expected 51 default MCP tools (Python opt-in hidden), got ${tools.length}`);
 
 const expectedTools = [
   "krita_health",
@@ -128,6 +132,17 @@ const expectedTools = [
   "krita_render_animation",
   "krita_render_status",
   "krita_render_cancel",
+  "krita_export_passes",
+  "krita_composite_passes",
+  "krita_colorize_fill",
+  "krita_ingest_storyboard",
+  "krita_build_review_page",
+  "krita_crop_layers",
+  "krita_export_edl",
+  "krita_build_blender_comp",
+  "krita_render_headless",
+  "krita_inbetween",
+  "krita_create_shot",
   "krita_animate_rig",
   "krita_lipsync_audio",
   "krita_animate_camera",
