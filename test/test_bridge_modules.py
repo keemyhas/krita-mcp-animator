@@ -1,5 +1,6 @@
 import math
 import os
+import struct
 import sys
 import json
 import time
@@ -41,7 +42,8 @@ from fill_ops import (
     segment_regions, region_means, region_dominant_means,
     nearest_palette_index, grow_labels,
 )
-from studio_rig import _sample_keyframes, foot_skate_report
+from studio_rig import _align_words_to_script, _sample_keyframes, cues_from_word_timings, foot_skate_report, lipsync_audio
+import studio_rig
 from rig_jobs import RigJobManager
 from studio_comp import _sample_camera
 from pass_export import (
@@ -1324,6 +1326,93 @@ class TestRigJobs(unittest.TestCase):
         cres = mgr.cancel(res["jobId"])
         self.assertEqual(cres["status"], "cancelled")
         self.assertLess(cres["framesDrawn"], 100)
+
+
+class TestAlignedLipsync(unittest.TestCase):
+    def test_cues_from_word_timings_gaps_and_spread(self):
+        words = [
+            {"word": "welcome", "start": 0.0, "end": 0.5},
+            {"word": "to", "start": 0.75, "end": 1.0},
+        ]
+        cues = cues_from_word_timings(words, fps=24, sf=10, n_frames=36)
+        self.assertEqual(len(cues), 36)
+        self.assertEqual(cues[0]["frame"], 10)
+        # gap 0.5-0.75s -> frames 12..17 (t=(i+0.5)/24 in [0.5,0.75)) rest X
+        for i in range(12, 18):
+            self.assertEqual(cues[i]["viseme"], "X", cues[i])
+        # inside word 1: spread across its viseme sequence, no X
+        seq1 = [c["viseme"] for c in cues[:12]]
+        self.assertNotIn("X", seq1)
+        self.assertEqual(seq1[0], "F")  # 'w' -> F
+        # word 2 "to" -> B,E spread over frames 18..23
+        seq2 = [c["viseme"] for c in cues[18:24]]
+        self.assertEqual(seq2[0], "B")
+        self.assertIn("E", seq2)
+        # after last word -> X
+        self.assertEqual(cues[30]["viseme"], "X")
+
+    def test_align_words_to_script_substitution(self):
+        words = [{"word": "Kozysa", "start": 1.9, "end": 2.5},
+                 {"word": "walks", "start": 2.5, "end": 2.7}]
+        out = _align_words_to_script(words, "Koseisa walks in")
+        self.assertEqual(out, words)  # count mismatch -> unchanged
+        out2 = _align_words_to_script(words, "Koseisa walks")
+        self.assertEqual([w["word"] for w in out2], ["Koseisa", "walks"])
+        self.assertEqual(out2[0]["start"], 1.9)
+
+    def test_aligned_success_not_overwritten_by_script(self):
+        # Regression: elif-script chained to the energy if used to overwrite
+        # successful aligned cues when a script was also present.
+        import wave as _wave
+        tmp = tempfile.mkdtemp()
+        try:
+            wav_path = os.path.join(tmp, "tone.wav")
+            sr = 22050
+            with _wave.open(wav_path, "wb") as wf:
+                wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(sr)
+                wf.writeframes(b"\x00\x10" * (sr // 2))
+            orig = studio_rig._run_align_runner
+            studio_rig._run_align_runner = lambda wav, pref="auto": (
+                [{"word": "hello", "start": 0.0, "end": 0.5}], "faster-whisper")
+            try:
+                res = lipsync_audio({}, {"wavPath": wav_path, "script": "hello there friend",
+                                         "fps": 24, "startFrame": 0, "backend": "aligned"})
+            finally:
+                studio_rig._run_align_runner = orig
+            self.assertEqual(res["backendUsed"], "aligned:faster-whisper", res)
+            self.assertEqual(res["warnings"], [])
+            # aligned cues span the wav (0.5s -> 12 frames), not script*2
+            self.assertEqual(res["frameCount"], 12)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_aligned_failure_falls_back_to_energy(self):
+        import wave as _wave
+        tmp = tempfile.mkdtemp()
+        try:
+            wav_path = os.path.join(tmp, "tone.wav")
+            sr = 22050
+            with _wave.open(wav_path, "wb") as wf:
+                wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(sr)
+                frames = bytearray()
+                for n in range(sr // 2):
+                    v = int(12000 * math.sin(2 * math.pi * 220 * n / sr))
+                    frames += struct.pack("<h", v)
+                wf.writeframes(bytes(frames))
+            orig = studio_rig._run_align_runner
+            def _boom(*a, **k):
+                raise RuntimeError("forced align failure")
+            studio_rig._run_align_runner = _boom
+            try:
+                res = lipsync_audio({}, {"wavPath": wav_path, "script": "hello studio",
+                                         "fps": 24, "startFrame": 0, "backend": "aligned"})
+            finally:
+                studio_rig._run_align_runner = orig
+            self.assertEqual(res["backendUsed"], "energy", res)
+            self.assertTrue(res["warnings"], res)
+            self.assertGreater(res["frameCount"], 0)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 class TestFootSkate(unittest.TestCase):

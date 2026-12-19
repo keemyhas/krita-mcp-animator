@@ -2727,21 +2727,52 @@ def _handle_storyboard_read(payload):
                 except Exception:
                     return None
 
-            name = _cell(2)
-            dur_raw = _cell(1)
-            comments = []
-            for col in (3, 4, 5):
-                cv = _cell(col)
-                if isinstance(cv, str) and cv.strip():
-                    comments.append(cv.strip())
+            # Krita 5.3 StoryboardModel ground truth (live-verified): each
+            # scene row has child rows [0=startFrame, 1=name, 2=unit value,
+            # 3=durationFrames]; user comment fields are children 4+. The
+            # column-based fallback covers older/other model shapes.
+            parent_idx = model.index(r, 0)
             try:
-                dur_val = float(dur_raw)
+                n_kids = model.rowCount(parent_idx)
             except Exception:
-                dur_val = 0.0
-            if unit == "seconds" or (unit == "auto" and isinstance(dur_raw, float) and dur_val <= 300):
-                dur_frames = max(1, int(round(dur_val * fps)))
-            else:
-                dur_frames = max(1, int(round(dur_val)))
+                n_kids = 0
+
+            def _child(k, _p=parent_idx):
+                try:
+                    return model.data(model.index(k, 0, _p))
+                except Exception:
+                    return None
+
+            name = None
+            dur_frames = None
+            comments = []
+            if n_kids >= 4:
+                name = _child(1)
+                try:
+                    dur_frames = max(1, int(round(float(_child(3)))))
+                except Exception:
+                    dur_frames = None
+                for k in range(4, n_kids):
+                    cv = _child(k)
+                    if isinstance(cv, str) and cv.strip():
+                        comments.append(cv.strip())
+            if not name:
+                name = _cell(2)
+            if dur_frames is None:
+                dur_raw = _cell(1)
+                try:
+                    dur_val = float(dur_raw)
+                except Exception:
+                    dur_val = 0.0
+                if unit == "seconds" or (unit == "auto" and isinstance(dur_raw, float) and dur_val <= 300):
+                    dur_frames = max(1, int(round(dur_val * fps)))
+                else:
+                    dur_frames = max(1, int(round(dur_val)))
+            if not comments:
+                for col in (3, 4, 5):
+                    cv = _cell(col)
+                    if isinstance(cv, str) and cv.strip():
+                        comments.append(cv.strip())
 
             panel_path = None
             if out_dir and doc is not None:

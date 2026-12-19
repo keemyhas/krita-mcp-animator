@@ -4,9 +4,14 @@ Physics, Secondary Motion, Smear Trails, and Zero-Dependency WAV Lip-Sync
 (Preston Blair / Rhubarb A-H + X Visemes) for Krita 5 MCP Bridge.
 """
 
+import json
 import math
 import os
+import shutil
 import struct
+import subprocess
+import sys
+import tempfile
 import wave
 
 try:
@@ -939,6 +944,120 @@ def _draw_procedural_mouth(ctx, painter, viseme, cx, cy, scale, style, colors):
     painter.restore()
 
 
+_ALIGN_PY_CACHE = {"exe": None, "probed": False}
+
+
+def _find_align_python():
+    """Locate a Python with faster-whisper or whisperx importable (cached).
+
+    Krita's bundled Python normally lacks both, so probe the env override,
+    PATH python, then sys.executable. find_spec avoids heavy imports."""
+    if _ALIGN_PY_CACHE["probed"]:
+        return _ALIGN_PY_CACHE["exe"]
+    _ALIGN_PY_CACHE["probed"] = True
+    candidates = []
+    for cand in (os.environ.get("KRITA_MCP_PYTHON"), shutil.which("python"), sys.executable):
+        if cand and cand not in candidates:
+            candidates.append(cand)
+    probe = ("import importlib.util,sys;"
+             "sys.exit(0 if (importlib.util.find_spec('faster_whisper')"
+             " or importlib.util.find_spec('whisperx')) else 1)")
+    for exe in candidates:
+        try:
+            r = subprocess.run([exe, "-c", probe], capture_output=True, timeout=60)
+        except Exception:
+            continue
+        if r.returncode == 0:
+            _ALIGN_PY_CACHE["exe"] = exe
+            return exe
+    return None
+
+
+def _run_align_runner(wav_path, backend_pref="auto"):
+    """Run lipsync_align_runner.py under an align-capable Python.
+
+    Returns (words, backendUsed). Raises RuntimeError on any failure so
+    callers can fall back to the zero-dependency energy analyzer."""
+    runner = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "lipsync_align_runner.py")
+    if not os.path.isfile(runner):
+        raise RuntimeError("alignment runner missing: %s" % runner)
+    exe = _find_align_python()
+    if not exe:
+        raise RuntimeError("no Python with faster-whisper/whisperx found "
+                           "(set KRITA_MCP_PYTHON)")
+    fd, out_path = tempfile.mkstemp(suffix="_align_cues.json")
+    os.close(fd)
+    try:
+        proc = subprocess.run(
+            [exe, runner, "--wav", str(wav_path), "--out", out_path,
+             "--backend", backend_pref],
+            capture_output=True, text=True, timeout=900)
+        data = {}
+        try:
+            with open(out_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception:
+            data = {}
+        words = data.get("words") or []
+        if proc.returncode != 0 or not words:
+            errs = "; ".join(data.get("errors") or []) or \
+                (proc.stderr or proc.stdout or "")[-400:]
+            raise RuntimeError("alignment runner failed: %s" % errs[:400])
+        return words, str(data.get("backendUsed") or "aligned")
+    finally:
+        try:
+            os.unlink(out_path)
+        except Exception:
+            pass
+
+
+def _align_words_to_script(words, script):
+    """Swap ASR word texts for script tokens when counts match (same timings,
+    correct visemes for proper nouns ASR mishears)."""
+    if not script or not words:
+        return words
+    toks = [t for t in str(script).split() if t]
+    if len(toks) != len(words):
+        return words
+    return [dict(w, word=t) for w, t in zip(words, toks)]
+
+
+def cues_from_word_timings(words, fps, sf, n_frames):
+    """Build per-frame viseme cues from ASR word timings (pure, testable).
+
+    Each word's viseme sequence (from _script_to_visemes) is spread across
+    its true timed span; gaps between words read as rest shape X."""
+    fps = max(1, int(fps))
+    sf = int(sf)
+    n_frames = max(1, int(n_frames))
+    spans = []
+    for w in words or []:
+        try:
+            start = float(w["start"]); end = float(w["end"]); text = str(w.get("word") or "")
+        except Exception:
+            continue
+        if end <= start or not text.strip():
+            continue
+        seq = [v for v in _script_to_visemes(text) if v != "X"] or ["X"]
+        spans.append((start, end, seq))
+    spans.sort(key=lambda s: s[0])
+    cues = []
+    wi = 0
+    for i in range(n_frames):
+        t = (i + 0.5) / float(fps)
+        while wi < len(spans) and spans[wi][1] <= t:
+            wi += 1
+        vis = "X"
+        if wi < len(spans) and spans[wi][0] <= t < spans[wi][1]:
+            start, end, seq = spans[wi]
+            frac = (t - start) / max(0.01, end - start)
+            vis = seq[min(len(seq) - 1, int(frac * len(seq)))]
+        cues.append({"frame": sf + i, "viseme": vis,
+                     "energy": 0.0 if vis == "X" else 0.7})
+    return cues
+
+
 def lipsync_audio(ctx, payload):
     """Analyze a WAV file (or script) into Preston Blair/Rhubarb visemes & optionally paint."""
     wav_path = payload.get("wavPath")
@@ -951,7 +1070,27 @@ def lipsync_audio(ctx, payload):
     overrides = payload.get("overrides") or {}
 
     raw_cues = []
-    if wav_path and os.path.exists(wav_path):
+    warnings = []
+    backend_used = "energy"
+    _aligned_done = False
+    if wav_path and os.path.exists(wav_path) and \
+            str(payload.get("backend") or "energy").lower() in ("aligned", "whisperx"):
+        try:
+            _pref = "whisperx" if str(payload.get("backend")).lower() == "whisperx" else "auto"
+            _words, _used = _run_align_runner(wav_path, _pref)
+            _sr, _samples = _read_wav_mono(wav_path)
+            _spf = max(1, int(round(_sr / float(fps))))
+            _n = max(1, int(math.ceil(len(_samples) / float(_spf))))
+            if ef is not None:
+                _n = max(1, int(ef) - sf + 1)
+            raw_cues = cues_from_word_timings(
+                _align_words_to_script(_words, script), fps, sf, _n)
+            backend_used = "aligned:" + str(_used)
+            _aligned_done = True
+        except Exception as exc:
+            warnings.append("aligned lip-sync failed (%s); fell back to energy analyzer"
+                            % str(exc)[:300])
+    if wav_path and os.path.exists(wav_path) and not _aligned_done:
         sr, samples = _read_wav_mono(wav_path)
         spf = max(1, int(round(sr / float(fps))))
         n_frames = max(1, int(math.ceil(len(samples) / float(spf))))
@@ -1012,14 +1151,15 @@ def lipsync_audio(ctx, payload):
                 else:
                     vis = "E"
             raw_cues.append({"frame": sf + i, "viseme": vis, "energy": round(norm_e, 3)})
-    elif script:
+    elif script and not _aligned_done:
+        backend_used = "script"
         seq = _script_to_visemes(script)
         total = (int(ef) - sf + 1) if ef is not None else max(len(seq) * 2, 24)
         for i in range(total):
             idx = min(len(seq) - 1, int(i * len(seq) / float(max(1, total))))
             vis = seq[idx]
             raw_cues.append({"frame": sf + i, "viseme": vis, "energy": 0.0 if vis == "X" else 0.7})
-    else:
+    elif not _aligned_done:
         raise RuntimeError("Provide either 'wavPath' (existing WAV file) or 'script' text")
 
     # Apply studio 1-frame audio lead (mouth anticipates audio by `lead` frames)
@@ -1093,6 +1233,8 @@ def lipsync_audio(ctx, payload):
 
     return {
         "ok": True,
+        "backendUsed": backend_used,
+        "warnings": warnings,
         "fps": fps,
         "frameCount": len(cues),
         "leadFrames": lead,
