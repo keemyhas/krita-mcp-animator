@@ -1,0 +1,71 @@
+{
+  "pack_id": "pack_11_fighting_recipient",
+  "pack_number": 11,
+  "title": "Human Fighting Mechanics: Recipient & Reaction",
+  "sheet_uri": "anatomy://sheets/pack_11_fighting_recipient.png",
+  "primary_bones": [
+    "pelvis_root",
+    "spine_thoracic",
+    "neck_base",
+    "head",
+    "upper_arm_l",
+    "upper_arm_r",
+    "foot_l",
+    "foot_r"
+  ],
+  "reaction_archetypes": [
+    {
+      "name": "high_block_absorption",
+      "notes": "Shoulders shrugged, chin tucked deep, forearms absorb force, weight shifts to braced rear base"
+    },
+    {
+      "name": "head_recoil_whiplash",
+      "notes": "Head snaps back immediately on impact, cervical hyperextension, shoulders trail 1-2 frames behind"
+    },
+    {
+      "name": "body_blow_core_collapse",
+      "notes": "Core compresses inward around impact point, torso hunches forward, arms drop reflexively"
+    },
+    {
+      "name": "disrupted_base_off_balance",
+      "notes": "Center of Mass displaced outside foot span, torso thrown laterally/back, arms flail for balance"
+    }
+  ],
+  "reaction_sequence": [
+    {
+      "index": 1,
+      "name": "impact_contact",
+      "notes": "Immediate kinetic shock, head snaps or core folds, rear heel lifts"
+    },
+    {
+      "index": 2,
+      "name": "recoil_hit_stun",
+      "notes": "Body driven backward at peak momentum, arms flail, feet slide/lift"
+    },
+    {
+      "index": 3,
+      "name": "stumble_stagger",
+      "notes": "Scrambling backward step reaches far back to arrest fall"
+    },
+    {
+      "index": 4,
+      "name": "deceleration_brake",
+      "notes": "Bracing rear foot plants hard, torso counter-leans forward"
+    },
+    {
+      "index": 5,
+      "name": "recover_guard",
+      "notes": "Base re-established, guard raised back to ready posture"
+    }
+  ],
+  "animation_rules": [
+    "Impact reaction demands immediate whiplash or core compression on Frame 1, followed by delayed secondary limb flail.",
+    "Recoil duration and stumble distance directly communicate the aggressor's strike mass.",
+    "Ground the deceleration foot firmly before transitioning back into ready guard."
+  ],
+  "paired_packs": [
+    "pack_10_fighting_aggressor",
+    "pack_12_impact_frames",
+    "pack_13_defensive_evasion"
+  ]
+}

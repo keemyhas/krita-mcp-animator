@@ -1,0 +1,101 @@
+{
+  "pack_id": "pack_04_shoulder_clavicle",
+  "pack_number": 4,
+  "title": "Human Shoulder & Clavicle Mechanics",
+  "sheet_uri": "anatomy://sheets/pack_04_shoulder_clavicle.png",
+  "primary_bones": [
+    "clavicle_l",
+    "scapula_l",
+    "upper_arm_l",
+    "clavicle_r",
+    "scapula_r",
+    "upper_arm_r"
+  ],
+  "joints": [
+    {
+      "name": "glenohumeral_shoulder",
+      "dof": 3,
+      "rom_deg": {
+        "abduction_elevation": [
+          0,
+          180
+        ],
+        "flexion": [
+          0,
+          170
+        ],
+        "extension": [
+          -50,
+          0
+        ]
+      }
+    },
+    {
+      "name": "sternoclavicular_clavicle",
+      "dof": 2,
+      "rom_deg": {
+        "elevation": [
+          0,
+          35
+        ],
+        "protraction_retraction": [
+          -20,
+          20
+        ]
+      }
+    },
+    {
+      "name": "scapulothoracic_scapula",
+      "dof": 2,
+      "rom_deg": {
+        "upward_rotation": [
+          0,
+          60
+        ]
+      }
+    }
+  ],
+  "coupled_rhythm_stages": [
+    {
+      "stage": 1,
+      "arm_elevation_deg": 0,
+      "clavicle_elev_deg": 0,
+      "scapula_rot_deg": 0,
+      "deltoid": "relaxed",
+      "label": "0 deg Neutral"
+    },
+    {
+      "stage": 2,
+      "arm_elevation_deg": 60,
+      "clavicle_elev_deg": 8,
+      "scapula_rot_deg": 12,
+      "deltoid": "contracting",
+      "label": "60 deg Abduction"
+    },
+    {
+      "stage": 3,
+      "arm_elevation_deg": 120,
+      "clavicle_elev_deg": 22,
+      "scapula_rot_deg": 38,
+      "deltoid": "tensed_shortened",
+      "label": "120 deg High Elevation"
+    },
+    {
+      "stage": 4,
+      "arm_elevation_deg": 180,
+      "clavicle_elev_deg": 35,
+      "scapula_rot_deg": 60,
+      "deltoid": "compressed_against_neck",
+      "label": "180 deg Overhead Reach"
+    }
+  ],
+  "animation_rules": [
+    "Enforce 2:1 Scapulohumeral Rhythm: for every 2 deg of humerus elevation past 30 deg, scapula rotates upward 1 deg.",
+    "Elevate the clavicle progressively up to ~35 deg to clear the acromion on overhead reaches.",
+    "Compress deltoid mass directly against the neck trapezius at 180 deg."
+  ],
+  "paired_packs": [
+    "pack_03_spine_ribcage_pelvis",
+    "pack_05_elbow_forearm_wrist"
+  ]
+}

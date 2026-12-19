@@ -3,13 +3,15 @@ name: krita-mcp-animator
 description: >-
   Create layered 2D illustrations, game sprites, stylized scenes, frame-by-frame
   animations, sakuga action & elemental FX, GIFs, MP4 videos, and sprite sheets in Krita using the
-  krita-mcp-animator MCP server (40 typed tools + 8 MCP references). Use when asked to
+  krita-mcp-animator MCP server (53 default typed tools + 9 MCP references). Use when asked to
   draw, paint, composite, style-match, or animate 2D scenes directly in Krita.
 ---
 
 # Krita MCP Animator — Agent Playbook
 
-Use this playbook whenever driving Krita via the `krita-mcp-animator` MCP server (`40` default typed tools + `8` `krita://reference/*` MCP Resources).
+Use this playbook whenever driving Krita via the `krita-mcp-animator` MCP server (`53` default typed tools + `9` `krita://reference/*` MCP Resources).
+
+**Anatomy guardrails (always available):** `krita_anatomy` + resource `krita://reference/anatomy-director` ship 14 biomechanical packs (ROM limits, key poses, sequences, rules), a 27-node 2.5D master rig, two-bone soft-IK, the 2:1 scapulohumeral shoulder rhythm, a ROM + Center-of-Mass pose validator, and animator timing presets (`anticipation`, `snap_attack`, `heavy_settle`, `blink_close`, `blink_open`, `step_hold`). Validate poses with `krita_anatomy(action:"validate")` before committing keyframes to `krita_animate_rig`; reference sheets live in `assets/anatomy-sheets/`.
 
 ## 0. Safety-First Editing & Recovery Workflow (Default)
 - **Checkpoints first**: Before any major batch edit or experiment, save a named versioned `.kra` snapshot via **`krita_checkpoint` (`action: "save", label: "..."`)**. Destructive/structural ops (`delete`, `merge_down`, `reorder`, `transform`, `filter`, `remove_keyframe`, batch/tween/rig/camera) also auto-checkpoint into the centralized user checkpoint folder (`%LOCALAPPDATA%/krita-mcp/checkpoints/`).

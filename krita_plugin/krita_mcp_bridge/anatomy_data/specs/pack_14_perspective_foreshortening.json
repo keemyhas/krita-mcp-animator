@@ -1,0 +1,82 @@
+{
+  "pack_id": "pack_14_perspective_foreshortening",
+  "pack_number": 14,
+  "title": "Human Perspective & Foreshortening Mechanics",
+  "sheet_uri": "anatomy://sheets/pack_14_perspective_foreshortening.png",
+  "primary_bones": [
+    "pelvis_root",
+    "spine_thoracic",
+    "upper_arm_r",
+    "forearm_r",
+    "hand_r",
+    "thigh_l",
+    "shin_l"
+  ],
+  "projection_math": {
+    "projected_bone_length": "L_2d = L_3d * cos(tilt_angle_to_plane)",
+    "perspective_scale": "s(z) = focal_length / (focal_length + z_depth)",
+    "depth_sorting": "Sort limb segments descending by midpoint z_depth (painter's algorithm)"
+  },
+  "camera_presets": [
+    {
+      "name": "dynamic_foreshortening_punch",
+      "focal_length_mm": 24,
+      "notes": "Massive foreground fist scale, compressed forearm cylinder overlap, cross-contour volume rings"
+    },
+    {
+      "name": "low_angle_worms_eye",
+      "pitch_deg": 30,
+      "notes": "Massive foreground feet/legs, strong upward convergence, smaller head at apex; increases perceived power"
+    },
+    {
+      "name": "high_angle_birds_eye",
+      "pitch_deg": -35,
+      "notes": "Large foreground head and shoulders, downward tapering torso, diminutive feet; emphasizes vulnerability"
+    },
+    {
+      "name": "overlapping_cylinders",
+      "notes": "Use T-junction overlaps and elliptical cross-contour rings to communicate depth toward/away from camera"
+    }
+  ],
+  "lunge_sequence": [
+    {
+      "index": 1,
+      "name": "deep_background_start",
+      "depth_scale": 0.45,
+      "notes": "Small far-field scale, motion toward camera initiates"
+    },
+    {
+      "index": 2,
+      "name": "advancing",
+      "depth_scale": 0.68,
+      "notes": "Enlarging mid-ground scale, step toward camera"
+    },
+    {
+      "index": 3,
+      "name": "foreshortened_lunge",
+      "depth_scale": 0.92,
+      "notes": "Lead knee/foot enlarging rapidly, torso leaning forward"
+    },
+    {
+      "index": 4,
+      "name": "extreme_strike",
+      "depth_scale": 1.35,
+      "notes": "Massive foreground fist overlaps compressed forearm; head and torso recede"
+    },
+    {
+      "index": 5,
+      "name": "settle_and_recover",
+      "depth_scale": 1.15,
+      "notes": "Close-up foreground balance stabilized"
+    }
+  ],
+  "animation_rules": [
+    "Never flatten foreshortened limbs\u2014use overlapping cylinder T-junctions and elliptical cross-contour volume rings.",
+    "Dynamically update part z_index per frame whenever limbs cross depth planes toward the camera.",
+    "Lower virtual focal length (wide-angle) to exaggerate foreground strike impact."
+  ],
+  "paired_packs": [
+    "pack_10_fighting_aggressor",
+    "pack_12_impact_frames"
+  ]
+}

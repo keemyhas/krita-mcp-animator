@@ -1,0 +1,73 @@
+{
+  "pack_id": "pack_13_defensive_evasion",
+  "pack_number": 13,
+  "title": "Human Fighting Mechanics: Defensive Evasion & Footwork",
+  "sheet_uri": "anatomy://sheets/pack_13_defensive_evasion.png",
+  "primary_bones": [
+    "pelvis_root",
+    "spine_lumbar",
+    "spine_thoracic",
+    "head",
+    "thigh_l",
+    "thigh_r",
+    "foot_l",
+    "foot_r"
+  ],
+  "evasion_techniques": [
+    {
+      "name": "slip_off_centerline",
+      "pelvis_shift_x": -0.18,
+      "notes": "Head shifts laterally outside punch line, shoulder rolls to shield jaw, weight shifts to rear foot"
+    },
+    {
+      "name": "duck_level_change",
+      "pelvis_shift_y": 0.28,
+      "notes": "Vertical drop via flexed hips and knees (not waist-only hunching), chin tucked, high guard"
+    },
+    {
+      "name": "bob_and_weave_u_roll",
+      "arc_shape": "U_curve",
+      "notes": "Roll underneath incoming horizontal hook while transferring weight foot-to-foot"
+    },
+    {
+      "name": "parry_hand_deflection",
+      "notes": "Compact palm/forearm redirection with subtle hip pivot to open a counter window"
+    }
+  ],
+  "evasion_sequence": [
+    {
+      "index": 1,
+      "name": "ready_guard",
+      "notes": "Centered baseline, guard high and active"
+    },
+    {
+      "index": 2,
+      "name": "slip_off_center",
+      "notes": "Head slips off centerline as straight punch passes over shoulder"
+    },
+    {
+      "index": 3,
+      "name": "level_change_duck",
+      "notes": "Vertical drop underneath follow-up high hook"
+    },
+    {
+      "index": 4,
+      "name": "weave_roll",
+      "notes": "U-shaped rolling ascent transferring weight forward outside line of attack"
+    },
+    {
+      "index": 5,
+      "name": "counter_ready",
+      "notes": "Coiled outside opponent's shoulder, primed for immediate counter-strike"
+    }
+  ],
+  "animation_rules": [
+    "Always drop elevation using hip and knee flexion rather than collapsing the spine forward.",
+    "Trace a clean U-shaped arc with the head and sternum during bob-and-weave rolls.",
+    "Keep active guard glued to the jaw throughout every evasive shift."
+  ],
+  "paired_packs": [
+    "pack_10_fighting_aggressor",
+    "pack_11_fighting_recipient"
+  ]
+}

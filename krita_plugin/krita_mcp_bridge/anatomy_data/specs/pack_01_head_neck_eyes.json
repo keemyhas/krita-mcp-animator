@@ -1,0 +1,168 @@
+{
+  "pack_id": "pack_01_head_neck_eyes",
+  "pack_number": 1,
+  "title": "Human Head, Neck & Eye Animation Reference",
+  "sheet_uri": "anatomy://sheets/pack_01_head_neck_eyes.png",
+  "primary_bones": [
+    "neck_base",
+    "head",
+    "eyes_target"
+  ],
+  "joints": [
+    {
+      "name": "cervical_c1_c2_pivot",
+      "dof": 3,
+      "pivot_note": "Base of skull (atlanto-occipital / C1-C2 pivot)",
+      "rom_deg": {
+        "flexion": [
+          0,
+          45
+        ],
+        "extension": [
+          -45,
+          0
+        ],
+        "lateral_tilt": [
+          -40,
+          40
+        ],
+        "axial_rotation": [
+          -80,
+          80
+        ]
+      }
+    }
+  ],
+  "key_poses": [
+    {
+      "index": 1,
+      "name": "neutral_posture",
+      "angles_deg": {
+        "flexion": 0,
+        "lateral_tilt": 0,
+        "axial_rotation": 0
+      }
+    },
+    {
+      "index": 2,
+      "name": "flexion",
+      "angles_deg": {
+        "flexion": 45
+      }
+    },
+    {
+      "index": 3,
+      "name": "extension",
+      "angles_deg": {
+        "extension": -45
+      }
+    },
+    {
+      "index": 4,
+      "name": "lateral_tilt",
+      "angles_deg": {
+        "lateral_tilt": 40
+      }
+    },
+    {
+      "index": 5,
+      "name": "axial_rotation",
+      "angles_deg": {
+        "axial_rotation": 80
+      }
+    }
+  ],
+  "sequences": {
+    "eye_blink_24fps": {
+      "total_frames": [
+        10,
+        12
+      ],
+      "frames": [
+        {
+          "step": 1,
+          "name": "open_neutral",
+          "lid_closure": 0.0,
+          "frame_offset": 0
+        },
+        {
+          "step": 2,
+          "name": "half_closed",
+          "lid_closure": 0.55,
+          "frame_offset": 1
+        },
+        {
+          "step": 3,
+          "name": "closed_squash",
+          "lid_closure": 1.0,
+          "lid_squash": 0.12,
+          "frame_offset": 2
+        },
+        {
+          "step": 4,
+          "name": "closed_relaxed",
+          "lid_closure": 1.0,
+          "lid_squash": 0.0,
+          "frame_offset": 3
+        },
+        {
+          "step": 5,
+          "name": "opening_60pct",
+          "lid_closure": 0.4,
+          "frame_offset": 6
+        },
+        {
+          "step": 6,
+          "name": "fully_open_reset",
+          "lid_closure": 0.0,
+          "frame_offset": 10
+        }
+      ],
+      "curve_preset": {
+        "close": "blink_close",
+        "open": "blink_open"
+      }
+    },
+    "eye_lead_head_gaze_24fps": {
+      "stages": [
+        {
+          "step": 1,
+          "name": "eye_saccade",
+          "frames": [
+            1,
+            2
+          ],
+          "rule": "Eyes dart toward target 2-4 frames before head initiates turn"
+        },
+        {
+          "step": 2,
+          "name": "head_turns",
+          "frames": [
+            3,
+            6
+          ],
+          "rule": "Head rotates smoothly along slight downward arc toward gaze target"
+        },
+        {
+          "step": 3,
+          "name": "settle_and_lock",
+          "frames": [
+            7,
+            12
+          ],
+          "rule": "Head overshoots slightly and settles while eyes remain locked"
+        }
+      ]
+    }
+  },
+  "animation_rules": [
+    "Eyes always lead head turns by 2-4 frames at 24 fps.",
+    "Blinks are asymmetric: fast close (2-3 frames), 1 frame compressed squash, slower ease-out open (6-8 frames).",
+    "Pivot head nods from C1-C2 at base of skull while distributing deeper flexion down the cervical curve."
+  ],
+  "paired_packs": [
+    "pack_02_face_lipsync",
+    "pack_03_spine_ribcage_pelvis",
+    "pack_11_fighting_recipient"
+  ]
+}

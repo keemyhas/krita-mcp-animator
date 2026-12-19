@@ -103,6 +103,7 @@ A **zero-dependency Node.js MCP (Model Context Protocol) server**, **Qt main-thr
 | | `krita_build_blender_comp` | Blender `.blend` compositor graph from passes (full on 4.x; Mix stages skipped with reasons on 5.x — ffmpeg comp is the reference path) |
 | | `krita_render_headless` | CLI render farm (GUI Krita must be closed — profile lock); concurrency pool + partial-crash reporting |
 | | `krita_crop_layers` | Memory hygiene: crop paint layers to content bounds (checkpoint-first, destructive pixels reported) |
+| | `krita_anatomy` | Biomechanics library + pose guardrails: 14 anatomy packs (ROM limits, key poses, rules), 27-node master rig, two-bone soft-IK (`allowStretch` smear override), 2:1 scapulohumeral shoulder rhythm, ROM + Center-of-Mass validator, animator easing presets (`anticipation`, `snap_attack`, `heavy_settle`, `blink_close`, `blink_open`, `step_hold`) |
 
 ### Built-in MCP Reference Resources (`resources/list`, `resources/read`)
 - `krita://reference/game-asset-pipeline` — Concept → Block (2× res) → Refine → Polish, 3 lighting essentials, fill/brush setup
@@ -215,7 +216,7 @@ node examples/artist-at-desk.mjs
 
 Explore the [Krita MCP Animator listing on Glama](https://glama.ai/mcp/servers/keemyhas/krita-mcp-animator) to:
 
-- Browse all 51 MCP tools (52 with opt-in Python), 8 native craft reference resources, and server quality metrics
+- Browse all 53 MCP tools (54 with opt-in Python), 9 native craft reference resources, and server quality metrics
 - Inspect capabilities online with Glama's [MCP Inspector](https://glama.ai/mcp/inspector) before installing locally
 
 ---

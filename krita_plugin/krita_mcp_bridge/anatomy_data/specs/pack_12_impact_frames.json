@@ -1,0 +1,86 @@
+{
+  "pack_id": "pack_12_impact_frames",
+  "pack_number": 12,
+  "title": "Fighting Animation: Impact Frames, Hit-Stops & Smears",
+  "sheet_uri": "anatomy://sheets/pack_12_impact_frames.png",
+  "primary_bones": [
+    "pelvis_root",
+    "upper_arm_r",
+    "forearm_r",
+    "hand_r",
+    "head"
+  ],
+  "constraint_overrides": {
+    "allow_ik_stretch": true,
+    "rom_stylization_margin_pct": 15,
+    "hit_stop_freeze_frames_24fps": [
+      1,
+      2
+    ],
+    "camera_shake_px": [
+      3,
+      6
+    ]
+  },
+  "five_frame_hit_sequence": [
+    {
+      "frame_offset": -1,
+      "name": "anticipation",
+      "rig_mode": "normal",
+      "fx": [
+        "trailing_speed_lines"
+      ],
+      "notes": "Coiled pre-impact frame"
+    },
+    {
+      "frame_offset": 0,
+      "name": "smear_initial_contact",
+      "rig_mode": "stretch_smear",
+      "fx": [
+        "multi_fist_trailing_outlines",
+        "elongated_motion_smear"
+      ],
+      "notes": "Bridges travel distance in 1 frame at initial touch"
+    },
+    {
+      "frame_offset": 1,
+      "name": "impact_flash_hit_stop",
+      "rig_mode": "freeze_hit_stop",
+      "fx": [
+        "1_frame_negative_inversion",
+        "radial_shockwave",
+        "chromatic_shock_burst"
+      ],
+      "notes": "1-2 frame camera/rig freeze for maximum kinetic weight"
+    },
+    {
+      "frame_offset": 2,
+      "name": "deformation_and_recoil",
+      "rig_mode": "squash_deform",
+      "fx": [
+        "shockwave_expansion",
+        "concentric_rings"
+      ],
+      "notes": "Target tissue compresses before launching into recoil"
+    },
+    {
+      "frame_offset": 3,
+      "name": "follow_through_separation",
+      "rig_mode": "normal",
+      "fx": [
+        "dissipating_burst_lines"
+      ],
+      "notes": "Aggressor follows through; target thrown into recoil"
+    }
+  ],
+  "animation_rules": [
+    "Insert 1-2 negative/high-contrast inverted impact frames during Hit-Stop camera freeze.",
+    "Use elongated smear frames with multi-outline trails to bridge ultra-fast strikes in 1 frame.",
+    "Deform/squash the target surface for 1 frame before translating the recipient's Center of Mass backward."
+  ],
+  "paired_packs": [
+    "pack_10_fighting_aggressor",
+    "pack_11_fighting_recipient",
+    "pack_14_perspective_foreshortening"
+  ]
+}

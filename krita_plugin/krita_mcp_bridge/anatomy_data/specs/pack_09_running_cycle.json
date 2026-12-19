@@ -1,0 +1,86 @@
+{
+  "pack_id": "pack_09_running_cycle",
+  "pack_number": 9,
+  "title": "Human Running Mechanics & Locomotion Cycle",
+  "sheet_uri": "anatomy://sheets/pack_09_running_cycle.png",
+  "primary_bones": [
+    "pelvis_root",
+    "spine_thoracic",
+    "upper_arm_l",
+    "forearm_l",
+    "upper_arm_r",
+    "forearm_r",
+    "thigh_l",
+    "shin_l",
+    "thigh_r",
+    "shin_r"
+  ],
+  "biomechanics": {
+    "torso_forward_lean_deg": [
+      5,
+      12
+    ],
+    "elbow_compact_angle_deg": 90,
+    "push_off_thrust_angle_deg": 50,
+    "absorption_knee_flexion_deg": 40,
+    "double_support_frames": 0
+  },
+  "run_cycle_24fps": {
+    "half_stride_frames": 8,
+    "full_cycle_frames": 16,
+    "keyframes": [
+      {
+        "frame": 0,
+        "name": "contact",
+        "hip_y_offset": 0.0,
+        "airborne": false,
+        "notes": "Midfoot/forefoot strike, braking to loading"
+      },
+      {
+        "frame": 2,
+        "name": "absorption_down",
+        "hip_y_offset": 0.11,
+        "airborne": false,
+        "notes": "Lowest hip height, max load compression, knee ~40 deg"
+      },
+      {
+        "frame": 4,
+        "name": "push_off_drive",
+        "hip_y_offset": -0.02,
+        "airborne": false,
+        "notes": "Full triple extension (hip, knee, ankle) at ~50 deg thrust"
+      },
+      {
+        "frame": 6,
+        "name": "airborne_flight",
+        "hip_y_offset": -0.14,
+        "airborne": true,
+        "notes": "Peak trajectory apex, both feet airborne, zero ground contact"
+      },
+      {
+        "frame": 7,
+        "name": "swing_recovery",
+        "hip_y_offset": -0.06,
+        "airborne": true,
+        "notes": "High heel-to-glute tuck reduces swing inertia; lead leg reaches"
+      },
+      {
+        "frame": 8,
+        "name": "opposite_contact",
+        "hip_y_offset": 0.0,
+        "airborne": false,
+        "notes": "Opposite midfoot strike begins mirrored half-stride"
+      }
+    ]
+  },
+  "animation_rules": [
+    "Running requires a suspended airborne flight phase with zero double-support frames.",
+    "Hip height peaks at flight apex and drops lowest during absorption (Down).",
+    "Maintain ~5-12 deg active forward torso lean, compact ~90 deg bent elbows, and high heel tuck during recovery."
+  ],
+  "paired_packs": [
+    "pack_03_spine_ribcage_pelvis",
+    "pack_07_lower_body_walk",
+    "pack_08_foot_ankle_contact"
+  ]
+}

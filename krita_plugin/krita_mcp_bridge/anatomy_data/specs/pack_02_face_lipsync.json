@@ -1,0 +1,202 @@
+{
+  "pack_id": "pack_02_face_lipsync",
+  "pack_number": 2,
+  "title": "Human Facial Expressions & Lip-Sync Reference",
+  "sheet_uri": "anatomy://sheets/pack_02_face_lipsync.png",
+  "primary_bones": [
+    "head",
+    "jaw_mouth",
+    "eyes_target"
+  ],
+  "joints": [
+    {
+      "name": "temporomandibular_jaw",
+      "dof": 2,
+      "rom_deg": {
+        "jaw_open": [
+          0,
+          35
+        ],
+        "jaw_protrusion_mm": [
+          0,
+          8
+        ]
+      }
+    }
+  ],
+  "expressions_facs": [
+    {
+      "name": "joy",
+      "action_units": [
+        "AU6",
+        "AU12"
+      ],
+      "muscle_cues": "Cheek raise, crow's feet engagement, parted smile",
+      "arrows": "upward_lateral_cheeks"
+    },
+    {
+      "name": "anger",
+      "action_units": [
+        "AU4",
+        "AU7",
+        "AU23"
+      ],
+      "muscle_cues": "Inner brow furrow downward, narrowed lids, tense compressed mouth",
+      "arrows": "inward_downward_brows"
+    },
+    {
+      "name": "fear",
+      "action_units": [
+        "AU1",
+        "AU2",
+        "AU4",
+        "AU5",
+        "AU20"
+      ],
+      "muscle_cues": "Raised knit brows, wide exposed sclera, horizontally stretched mouth",
+      "arrows": "upward_brows_outward_mouth"
+    },
+    {
+      "name": "sadness",
+      "action_units": [
+        "AU1",
+        "AU4",
+        "AU15"
+      ],
+      "muscle_cues": "Inner brow lift, drooping lids, downturned lip corners",
+      "arrows": "upward_inner_brow_downward_mouth"
+    },
+    {
+      "name": "surprise",
+      "action_units": [
+        "AU1",
+        "AU2",
+        "AU5",
+        "AU26"
+      ],
+      "muscle_cues": "High arched brows, wide eyes, relaxed dropped jaw",
+      "arrows": "vertical_brow_up_jaw_down"
+    },
+    {
+      "name": "disgust",
+      "action_units": [
+        "AU9",
+        "AU10",
+        "AU17"
+      ],
+      "muscle_cues": "Nose bridge wrinkle, upper lip snarl lift, raised chin",
+      "arrows": "upward_nose_and_upper_lip"
+    }
+  ],
+  "lip_sync_visemes": [
+    {
+      "viseme": "M_B_P",
+      "phonemes": [
+        "M",
+        "B",
+        "P"
+      ],
+      "shape": "Closed / compressed lips",
+      "audio_lead_frames_24fps": 2
+    },
+    {
+      "viseme": "F_V",
+      "phonemes": [
+        "F",
+        "V"
+      ],
+      "shape": "Upper teeth resting on tucked lower lip",
+      "audio_lead_frames_24fps": 1
+    },
+    {
+      "viseme": "TH",
+      "phonemes": [
+        "TH",
+        "DH"
+      ],
+      "shape": "Tongue tip visible between parted teeth",
+      "audio_lead_frames_24fps": 1
+    },
+    {
+      "viseme": "L",
+      "phonemes": [
+        "L",
+        "N",
+        "D",
+        "T"
+      ],
+      "shape": "Tongue tip lifted to upper alveolar ridge",
+      "audio_lead_frames_24fps": 1
+    },
+    {
+      "viseme": "A_I",
+      "phonemes": [
+        "AA",
+        "AE",
+        "AH",
+        "AY"
+      ],
+      "shape": "Wide open mouth, dropped jaw, visible tongue floor",
+      "audio_lead_frames_24fps": 0
+    },
+    {
+      "viseme": "E",
+      "phonemes": [
+        "IY",
+        "IH",
+        "EY",
+        "EH"
+      ],
+      "shape": "Wide horizontal smile exposing teeth",
+      "audio_lead_frames_24fps": 0
+    },
+    {
+      "viseme": "O",
+      "phonemes": [
+        "AO",
+        "OW",
+        "OY"
+      ],
+      "shape": "Open circular rounded pout",
+      "audio_lead_frames_24fps": 0
+    },
+    {
+      "viseme": "U_W",
+      "phonemes": [
+        "UW",
+        "UH",
+        "W"
+      ],
+      "shape": "Tight pursed narrow circular opening",
+      "audio_lead_frames_24fps": 1
+    },
+    {
+      "viseme": "CH_SH",
+      "phonemes": [
+        "CH",
+        "JH",
+        "SH",
+        "ZH",
+        "R"
+      ],
+      "shape": "Puckered square lip protrusion with clenched teeth",
+      "audio_lead_frames_24fps": 1
+    },
+    {
+      "viseme": "NEUTRAL",
+      "phonemes": [
+        "SIL"
+      ],
+      "shape": "Relaxed resting closed mouth",
+      "audio_lead_frames_24fps": 0
+    }
+  ],
+  "animation_rules": [
+    "Hit closed-mouth plosives (M/B/P) 1-2 frames ahead of the audio waveform transient.",
+    "Authentic smiles always raise the lower eyelids and cheeks (AU6), never just mouth corners.",
+    "Use swap libraries for discrete phoneme mouth shapes paired with subtle jaw-bone vertical follow."
+  ],
+  "paired_packs": [
+    "pack_01_head_neck_eyes"
+  ]
+}

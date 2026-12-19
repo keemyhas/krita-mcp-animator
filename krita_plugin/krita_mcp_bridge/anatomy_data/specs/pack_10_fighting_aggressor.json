@@ -1,0 +1,109 @@
+{
+  "pack_id": "pack_10_fighting_aggressor",
+  "pack_number": 10,
+  "title": "Human Fighting Mechanics: Aggressor & Attacking",
+  "sheet_uri": "anatomy://sheets/pack_10_fighting_aggressor.png",
+  "primary_bones": [
+    "foot_r",
+    "pelvis_root",
+    "spine_thoracic",
+    "clavicle_r",
+    "upper_arm_r",
+    "forearm_r",
+    "wrist_r",
+    "hand_r"
+  ],
+  "kinetic_chain_order": [
+    {
+      "stage": 1,
+      "bone": "foot_r",
+      "action": "rear_ball_pivot_drive",
+      "frame_offset": 0
+    },
+    {
+      "stage": 2,
+      "bone": "pelvis_root",
+      "action": "axial_hip_torque",
+      "frame_offset": 1
+    },
+    {
+      "stage": 3,
+      "bone": "spine_thoracic",
+      "action": "shoulder_rotates_past_hip",
+      "frame_offset": 2
+    },
+    {
+      "stage": 4,
+      "bone": "upper_arm_r",
+      "action": "shoulder_thrust_chin_protect",
+      "frame_offset": 3
+    },
+    {
+      "stage": 5,
+      "bone": "wrist_r",
+      "action": "straight_fist_extension",
+      "frame_offset": 4
+    }
+  ],
+  "key_poses": [
+    {
+      "index": 1,
+      "name": "ready_stance",
+      "weight_lr": [
+        0.5,
+        0.5
+      ],
+      "notes": "Hands high protecting chin, elbows tucked, staggered footwork base"
+    },
+    {
+      "index": 2,
+      "name": "wind_up_coil",
+      "weight_lr": [
+        0.25,
+        0.75
+      ],
+      "curve": "anticipation",
+      "notes": "Anticipation frame; torso coils and weight loads onto rear foot"
+    },
+    {
+      "index": 3,
+      "name": "impact_extension",
+      "weight_lr": [
+        0.7,
+        0.3
+      ],
+      "curve": "snap_attack",
+      "notes": "Rear foot pivoted on ball, wrist straight along impact vector, shoulder shields chin"
+    },
+    {
+      "index": 4,
+      "name": "follow_through",
+      "weight_lr": [
+        0.8,
+        0.2
+      ],
+      "curve": "ease_out",
+      "notes": "Torso over-rotates slightly to dissipate momentum"
+    },
+    {
+      "index": 5,
+      "name": "recovery_return",
+      "weight_lr": [
+        0.5,
+        0.5
+      ],
+      "curve": "ease_in_out",
+      "notes": "Snap fist back to guard and re-establish balanced base"
+    }
+  ],
+  "animation_rules": [
+    "Attacking power originates from ground contact: rear foot drive -> hip rotation -> shoulder torque -> fist extension.",
+    "Accentuate the Wind-Up (Coil) anticipation hold to increase perceived strike force.",
+    "Keep non-striking guard hand elevated to protect the jaw throughout the extension."
+  ],
+  "paired_packs": [
+    "pack_11_fighting_recipient",
+    "pack_12_impact_frames",
+    "pack_14_perspective_foreshortening"
+  ]
+}

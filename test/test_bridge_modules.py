@@ -45,6 +45,7 @@ from fill_ops import (
 from studio_rig import _align_words_to_script, _sample_keyframes, cues_from_word_timings, foot_skate_report, lipsync_audio
 import studio_rig
 from rig_jobs import RigJobManager
+import anatomy
 from studio_comp import _sample_camera
 from pass_export import (
     build_pass_plan, pass_filename, compute_solo_visible, PassExportManager, DEFAULT_PASSES,
@@ -1326,6 +1327,146 @@ class TestRigJobs(unittest.TestCase):
         cres = mgr.cancel(res["jobId"])
         self.assertEqual(cres["status"], "cancelled")
         self.assertLess(cres["framesDrawn"], 100)
+
+
+class TestSheetExtract(unittest.TestCase):
+    def test_extract_synthetic_sheet(self):
+        from PIL import Image, ImageDraw
+        import sheet_extract
+        img = Image.new("RGB", (900, 700), (248, 243, 228))
+        d = ImageDraw.Draw(img)
+        # full-body pose panel (left): maroon case, yellow screen, ink face/limbs, white gloves/shoes
+        d.rounded_rectangle([60, 60, 190, 360], radius=18, fill=(0x74, 0x10, 0x20))
+        d.rounded_rectangle([72, 72, 178, 348], radius=14, fill=(0xF4, 0xC4, 0x30))
+        d.rectangle([105, 92, 145, 102], fill=(0x22, 0x15, 0x18))            # speaker slit
+        d.ellipse([88, 130, 106, 168], fill=(0x22, 0x15, 0x18))              # eye L
+        d.ellipse([144, 130, 162, 168], fill=(0x22, 0x15, 0x18))             # eye R
+        d.pieslice([85, 190, 165, 250], start=0, end=180, fill=(0x22, 0x15, 0x18))  # mouth
+        d.ellipse([112, 228, 138, 248], fill=(0xD8, 0x3A, 0x56))              # tongue
+        d.line([(62, 220), (34, 300)], fill=(0x22, 0x15, 0x18), width=9)      # arm L
+        d.line([(188, 220), (216, 300)], fill=(0x22, 0x15, 0x18), width=9)    # arm R
+        d.ellipse([16, 292, 52, 340], fill=(255, 255, 255), outline=(0x22, 0x15, 0x18), width=3)   # glove L
+        d.ellipse([198, 292, 234, 340], fill=(255, 255, 255), outline=(0x22, 0x15, 0x18), width=3) # glove R
+        d.rectangle([92, 360, 106, 420], fill=(0x22, 0x15, 0x18))             # leg L
+        d.rectangle([144, 360, 158, 420], fill=(0x22, 0x15, 0x18))            # leg R
+        d.ellipse([70, 416, 130, 446], fill=(255, 255, 255), outline=(0x22, 0x15, 0x18), width=3)  # shoe L
+        d.ellipse([126, 416, 186, 446], fill=(255, 255, 255), outline=(0x22, 0x15, 0x18), width=3) # shoe R
+        # face panel (right): yellow screen + wide mouth
+        d.rounded_rectangle([420, 90, 560, 270], radius=16, fill=(0x74, 0x10, 0x20))
+        d.rounded_rectangle([432, 102, 548, 258], radius=12, fill=(0xF4, 0xC4, 0x30))
+        d.ellipse([458, 140, 476, 178], fill=(0x22, 0x15, 0x18))
+        d.ellipse([504, 140, 522, 178], fill=(0x22, 0x15, 0x18))
+        d.pieslice([452, 200, 528, 258], start=0, end=180, fill=(0x22, 0x15, 0x18))
+
+        asset = sheet_extract.extract_sheet(img, rig_width=1080, rig_height=1350, rig_scale=2.0)
+        kinds = [p["kind"] for p in asset["panels"]]
+        self.assertIn("pose", kinds)
+        self.assertIn("face", kinds)
+        for zone in ("torso", "armL", "armR", "legL", "legR"):
+            self.assertTrue(asset["bones"][zone], zone)
+        self.assertTrue(asset["mouthSlots"]["X"])
+        self.assertTrue(asset["eyesOpen"])
+        self.assertIn("mouth", asset["pivots"])
+        self.assertTrue(asset["colors"])
+
+
+class TestAnatomy(unittest.TestCase):
+    def test_catalog_and_specs_load(self):
+        cat = anatomy.catalog()
+        self.assertEqual(len(cat), 14, cat)
+        self.assertEqual(cat[0]["packNumber"], 1)
+        by_num = {p["packNumber"]: p for p in cat}
+        self.assertEqual(by_num[4]["packId"], "pack_04_shoulder_clavicle")
+        self.assertTrue(by_num[6]["primaryBones"])
+        spec = anatomy.spec("04")
+        self.assertEqual(spec["pack_id"], "pack_04_shoulder_clavicle")
+        self.assertEqual(anatomy.spec("shoulder")["pack_id"], "pack_04_shoulder_clavicle")
+        self.assertEqual(anatomy.spec("pack_01_head_neck_eyes")["pack_number"], 1)
+        rig = anatomy.master_rig()
+        self.assertEqual(len(rig["hierarchy"]), 27)
+        self.assertEqual(rig["hierarchy"][0]["id"], "pelvis_root")
+        with self.assertRaises(ValueError):
+            anatomy.spec("no_such_pack")
+
+    def test_validate_rom_and_com(self):
+        # within limits
+        r = anatomy.validate_pose({"elbow_flexion": 90, "knee_flexion": 45})
+        self.assertTrue(r["valid"], r)
+        self.assertEqual(r["checked"], 2)
+        # out of range
+        r = anatomy.validate_pose({"elbow_flexion": 200})
+        self.assertFalse(r["valid"])
+        self.assertEqual(r["violations"][0]["joint"], "elbow_flexion")
+        self.assertEqual(r["violations"][0]["severity"], "error")
+        # smear tolerance expands limits 15% (145 * 1.15 = 166.75)
+        self.assertTrue(anatomy.validate_pose({"elbow_flexion": 160}, allow_smear=True)["valid"])
+        self.assertFalse(anatomy.validate_pose({"elbow_flexion": 160})["valid"])
+        # center of mass outside support span -> warning violation
+        c = anatomy.validate_pose({}, com_x=100, support_span=(0, 50))
+        self.assertFalse(c["valid"])
+        self.assertEqual(c["violations"][0]["joint"], "center_of_mass")
+        self.assertEqual(c["violations"][0]["severity"], "warning")
+        self.assertTrue(anatomy.validate_pose({}, com_x=100, support_span=(0, 50),
+                                              is_dynamic_motion=True)["valid"])
+        # pack-specific joints via "<joint>.<rom>" keys
+        r = anatomy.validate_pose({"glenohumeral_shoulder.abduction_elevation": 170},
+                                  pack_id="pack_04_shoulder_clavicle")
+        self.assertTrue(r["valid"])
+        r = anatomy.validate_pose({"glenohumeral_shoulder.abduction_elevation": 190},
+                                  pack_id="04")
+        self.assertFalse(r["valid"])
+
+    def test_two_bone_ik_soft_and_stretch(self):
+        r = anatomy.solve_two_bone_ik((0, 0), (30, 60), 50, 50)  # dist 67 < soft zone start 96
+        self.assertAlmostEqual(r["end_effector"]["x"], 30, delta=0.5)
+        self.assertAlmostEqual(r["end_effector"]["y"], 60, delta=0.5)
+        self.assertFalse(r["clamped"])
+        # out of reach -> softly clamped to max reach
+        far = anatomy.solve_two_bone_ik((0, 0), (500, 0), 50, 50)
+        self.assertTrue(far["clamped"])
+        self.assertLess(far["end_effector"]["x"], 100.01)
+        self.assertGreater(far["end_effector"]["x"], 99.0)
+        # stretch override reaches the target (smear frame)
+        st = anatomy.solve_two_bone_ik((0, 0), (150, 0), 50, 50, allow_stretch=True)
+        self.assertAlmostEqual(st["end_effector"]["x"], 150, delta=0.5)
+        # bend sign flips the mid joint side
+        a = anatomy.solve_two_bone_ik((0, 0), (0, 80), 50, 50, bend_sign=1)
+        b = anatomy.solve_two_bone_ik((0, 0), (0, 80), 50, 50, bend_sign=-1)
+        self.assertNotAlmostEqual(a["mid_joint"]["x"], b["mid_joint"]["x"], places=1)
+
+    def test_shoulder_rhythm(self):
+        r0 = anatomy.solve_shoulder_rhythm(0)
+        self.assertEqual(r0["scapula_upward_rot_deg"], 0.0)
+        r60 = anatomy.solve_shoulder_rhythm(60)
+        self.assertGreater(r60["scapula_upward_rot_deg"], r60["clavicle_elevation_deg"])
+        r180 = anatomy.solve_shoulder_rhythm(180)
+        self.assertEqual(r180["clavicle_elevation_deg"], 35.0)
+        self.assertEqual(r180["scapula_upward_rot_deg"], 60.0)
+        self.assertEqual(r180["glenohumeral_deg"], 120.0)
+        self.assertAlmostEqual(r180["deltoid_compression_factor"], 1.0)
+        # pack spec stage check: 120 deg -> clavicle 22, scapula 38
+        r120 = anatomy.solve_shoulder_rhythm(120)
+        self.assertAlmostEqual(r120["clavicle_elevation_deg"], 22.0, delta=0.5)
+        self.assertAlmostEqual(r120["scapula_upward_rot_deg"], 38.0, delta=0.5)
+
+    def test_timing_presets(self):
+        # anticipation pulls back (negative) early
+        self.assertLess(evaluate_easing("anticipation", 0.2), 0.0)
+        self.assertEqual(evaluate_easing("step_hold", 0.99), 0.0)
+        self.assertEqual(evaluate_easing("step_hold", 1.0), 1.0)
+        # heavy_settle overshoots past 1 before settling
+        over = max(evaluate_easing("heavy_settle", i / 100.0) for i in range(101))
+        self.assertGreater(over, 1.005)
+        self.assertAlmostEqual(evaluate_easing("snap_attack", 1.0), 1.0, places=9)
+        # blink curves: endpoints exact and monotonic non-decreasing
+        for name in ("blink_close", "blink_open"):
+            self.assertEqual(evaluate_easing(name, 0.0), 0.0)
+            self.assertAlmostEqual(evaluate_easing(name, 1.0), 1.0, places=9)
+            vals = [evaluate_easing(name, i / 50.0) for i in range(51)]
+            self.assertTrue(all(vals[i] <= vals[i + 1] + 1e-9 for i in range(50)), name)
+        presets = anatomy.timing_presets()
+        for name in ("anticipation", "snap_attack", "heavy_settle", "blink_close", "blink_open"):
+            self.assertIn(name, presets["bezierPresets"])
 
 
 class TestAlignedLipsync(unittest.TestCase):

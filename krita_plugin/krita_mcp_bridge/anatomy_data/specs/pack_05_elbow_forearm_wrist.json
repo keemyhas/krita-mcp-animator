@@ -1,0 +1,130 @@
+{
+  "pack_id": "pack_05_elbow_forearm_wrist",
+  "pack_number": 5,
+  "title": "Human Elbow, Forearm Twist & Wrist Mechanics",
+  "sheet_uri": "anatomy://sheets/pack_05_elbow_forearm_wrist.png",
+  "primary_bones": [
+    "upper_arm_l",
+    "forearm_l",
+    "wrist_l",
+    "upper_arm_r",
+    "forearm_r",
+    "wrist_r"
+  ],
+  "joints": [
+    {
+      "name": "elbow_hinge",
+      "dof": 1,
+      "rom_deg": {
+        "flexion": [
+          0,
+          145
+        ],
+        "hyperextension": [
+          -5,
+          0
+        ]
+      }
+    },
+    {
+      "name": "radioulnar_twist",
+      "dof": 1,
+      "rom_deg": {
+        "supination": [
+          -85,
+          0
+        ],
+        "pronation": [
+          0,
+          80
+        ]
+      }
+    },
+    {
+      "name": "wrist_radiocarpal",
+      "dof": 2,
+      "rom_deg": {
+        "flexion": [
+          0,
+          80
+        ],
+        "extension": [
+          -70,
+          0
+        ],
+        "radial_ulnar_dev": [
+          -20,
+          35
+        ]
+      }
+    }
+  ],
+  "key_poses": [
+    {
+      "name": "elbow_full_extension",
+      "angle_deg": 0,
+      "notes": "Triceps relaxed, olecranon locked; apply soft-IK damping to avoid pop"
+    },
+    {
+      "name": "elbow_mid_flexion",
+      "angle_deg": 90,
+      "notes": "Biceps contracting, brachioradialis engaged"
+    },
+    {
+      "name": "elbow_max_flexion",
+      "angle_deg": 145,
+      "notes": "Forearm compressed against bicep"
+    },
+    {
+      "name": "supination_palm_up",
+      "twist_deg": -85,
+      "notes": "Radius and ulna parallel"
+    },
+    {
+      "name": "neutral_thumb_up",
+      "twist_deg": 0,
+      "notes": "Midpoint rotation"
+    },
+    {
+      "name": "pronation_palm_down",
+      "twist_deg": 80,
+      "notes": "Radius crosses over stationary ulna"
+    }
+  ],
+  "wrist_follow_through_sequence": [
+    {
+      "frame": 1,
+      "name": "lead_and_drag",
+      "rule": "Forearm swings forward while wrist lags behind due to inertia"
+    },
+    {
+      "frame": 2,
+      "name": "maximum_wrist_lag",
+      "rule": "Peak S-curve drag angle opposite travel vector"
+    },
+    {
+      "frame": 3,
+      "name": "the_whip",
+      "rule": "Forearm decelerates; wrist whips forward releasing momentum"
+    },
+    {
+      "frame": 4,
+      "name": "follow_through_and_settle",
+      "rule": "Hand overshoots apex and fingers settle last"
+    }
+  ],
+  "spring_parameters": {
+    "stiffness": 180.0,
+    "damping": 18.0,
+    "lag_frames_24fps": 2
+  },
+  "animation_rules": [
+    "Forearm twist occurs solely by the radius rotating around the stationary ulna\u2014distribute twist progressively along forearm length.",
+    "Drive wrist drag with a damped spring follower (2 frames lag at 24 fps) to avoid wooden arm swings."
+  ],
+  "paired_packs": [
+    "pack_04_shoulder_clavicle",
+    "pack_06_hands_fingers",
+    "pack_10_fighting_aggressor"
+  ]
+}

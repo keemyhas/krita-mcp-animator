@@ -1,0 +1,95 @@
+{
+  "pack_id": "pack_07_lower_body_walk",
+  "pack_number": 7,
+  "title": "Human Lower-Body & Locomotion Mechanics",
+  "sheet_uri": "anatomy://sheets/pack_07_lower_body_walk.png",
+  "primary_bones": [
+    "pelvis_root",
+    "thigh_l",
+    "shin_l",
+    "foot_l",
+    "thigh_r",
+    "shin_r",
+    "foot_r"
+  ],
+  "joints": [
+    {
+      "name": "hip_ball_socket",
+      "dof": 3,
+      "rom_deg": {
+        "flexion": [
+          0,
+          120
+        ],
+        "extension": [
+          -20,
+          0
+        ],
+        "abduction": [
+          0,
+          45
+        ],
+        "rotation": [
+          -40,
+          45
+        ]
+      }
+    },
+    {
+      "name": "knee_hinge",
+      "dof": 1,
+      "rom_deg": {
+        "flexion": [
+          0,
+          135
+        ]
+      }
+    }
+  ],
+  "walk_cycle_24fps": {
+    "half_stride_frames": 12,
+    "full_cycle_frames": 24,
+    "keyframes": [
+      {
+        "frame": 0,
+        "name": "contact",
+        "hip_y_offset": 0.0,
+        "notes": "Lead heel strike, rear foot push-off, mid hip height"
+      },
+      {
+        "frame": 3,
+        "name": "down",
+        "hip_y_offset": 0.08,
+        "notes": "Lowest hip position, stance foot flat, knee flexes to absorb weight"
+      },
+      {
+        "frame": 6,
+        "name": "passing",
+        "hip_y_offset": 0.0,
+        "notes": "Stance leg vertical with slight micro-bend, swinging foot clears ground"
+      },
+      {
+        "frame": 9,
+        "name": "up",
+        "hip_y_offset": -0.07,
+        "notes": "Highest hip position, push-off on ball of foot, forward extension"
+      },
+      {
+        "frame": 12,
+        "name": "opposite_contact",
+        "hip_y_offset": 0.0,
+        "notes": "Opposite heel strike completes half-cycle"
+      }
+    ]
+  },
+  "animation_rules": [
+    "Hip height follows a smooth sinusoidal wave: lowest at Down, highest at Up.",
+    "Shift pelvis laterally over the planted stance leg during Passing to keep CoM balanced.",
+    "Use soft-IK damping on knee extension to eliminate robotic IK knee popping."
+  ],
+  "paired_packs": [
+    "pack_03_spine_ribcage_pelvis",
+    "pack_08_foot_ankle_contact",
+    "pack_09_running_cycle"
+  ]
+}

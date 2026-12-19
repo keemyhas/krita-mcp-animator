@@ -1,0 +1,109 @@
+{
+  "pack_id": "pack_08_foot_ankle_contact",
+  "pack_number": 8,
+  "title": "Human Foot, Ankle & Ground Contact Mechanics",
+  "sheet_uri": "anatomy://sheets/pack_08_foot_ankle_contact.png",
+  "primary_bones": [
+    "shin_l",
+    "foot_l",
+    "toes_l",
+    "shin_r",
+    "foot_r",
+    "toes_r"
+  ],
+  "joints": [
+    {
+      "name": "talocrural_ankle",
+      "dof": 1,
+      "rom_deg": {
+        "dorsiflexion": [
+          0,
+          20
+        ],
+        "plantarflexion": [
+          -50,
+          0
+        ]
+      }
+    },
+    {
+      "name": "subtalar_ankle",
+      "dof": 1,
+      "rom_deg": {
+        "inversion": [
+          0,
+          30
+        ],
+        "eversion": [
+          -15,
+          0
+        ]
+      }
+    },
+    {
+      "name": "mtp_toe_hinge",
+      "dof": 1,
+      "rom_deg": {
+        "extension": [
+          0,
+          70
+        ],
+        "flexion": [
+          -30,
+          0
+        ]
+      }
+    }
+  ],
+  "foot_roll_sequence": [
+    {
+      "stage": 1,
+      "name": "heel_strike",
+      "roll_param": -0.8,
+      "ankle_deg": 18,
+      "pivot": "heel_pivot",
+      "notes": "Calcaneus landing at ~15-20 deg, shock absorption begins"
+    },
+    {
+      "stage": 2,
+      "name": "flat_weight_bearing",
+      "roll_param": 0.0,
+      "ankle_deg": 0,
+      "pivot": "foot_root",
+      "notes": "Ankle neutral at 90 deg to ground, arch compression"
+    },
+    {
+      "stage": 3,
+      "name": "heel_lift",
+      "roll_param": 0.45,
+      "ankle_deg": -20,
+      "pivot": "ball_mtp_pivot",
+      "notes": "Pivoting on metatarsal ball, MTP flexing, Achilles tension"
+    },
+    {
+      "stage": 4,
+      "name": "toe_off_push",
+      "roll_param": 0.95,
+      "ankle_deg": -48,
+      "pivot": "toe_tip_pivot",
+      "notes": "MTP max flex, full plantarflexion propulsion"
+    },
+    {
+      "stage": 5,
+      "name": "mid_air_ankle_drag",
+      "roll_param": 0.0,
+      "ankle_deg": -15,
+      "pivot": "ankle_ik_target",
+      "notes": "Relaxed ankle lag during recovery swing, toes trailing backward"
+    }
+  ],
+  "animation_rules": [
+    "Animate ground contact as a 3-stage mechanical roll: Heel Strike -> Metatarsal Pivot -> Toe Push-Off.",
+    "Lock planted foot world coordinates strictly during stance frames to eliminate foot sliding.",
+    "Apply relaxed mid-air ankle drag during leg recovery to prevent stiff robotic feet."
+  ],
+  "paired_packs": [
+    "pack_07_lower_body_walk",
+    "pack_09_running_cycle"
+  ]
+}

@@ -1,0 +1,209 @@
+{
+  "schema_version": "1.0.0",
+  "rig_standard": "Animation Anatomy MCP 2.5D Rig",
+  "coordinate_system": {
+    "origin": "top_left_canvas",
+    "x_axis": "right_positive",
+    "y_axis": "down_positive",
+    "z_axis": "toward_camera_positive",
+    "rotation_units": "degrees"
+  },
+  "color_key": {
+    "pelvis_root_com": "#F59E0B",
+    "ik_bone_chain": "#0EA5E9",
+    "fk_joint_rotation": "#3B82F6",
+    "secondary_inertial_follow_through": "#F97316",
+    "driven_constraints": "#10B981"
+  },
+  "hierarchy": [
+    {
+      "id": "pelvis_root",
+      "parent": null,
+      "type": "root_com",
+      "dof": 3,
+      "default_z": 10
+    },
+    {
+      "id": "spine_lumbar",
+      "parent": "pelvis_root",
+      "type": "fk_spline",
+      "dof": 3,
+      "default_z": 11
+    },
+    {
+      "id": "spine_thoracic",
+      "parent": "spine_lumbar",
+      "type": "fk_spline",
+      "dof": 3,
+      "default_z": 12
+    },
+    {
+      "id": "neck_base",
+      "parent": "spine_thoracic",
+      "type": "fk_chain",
+      "dof": 3,
+      "default_z": 13
+    },
+    {
+      "id": "head",
+      "parent": "neck_base",
+      "type": "fk_chain",
+      "dof": 3,
+      "default_z": 15
+    },
+    {
+      "id": "eyes_target",
+      "parent": "head",
+      "type": "look_at_ik",
+      "dof": 2,
+      "default_z": 16
+    },
+    {
+      "id": "jaw_mouth",
+      "parent": "head",
+      "type": "blendshape_swap",
+      "dof": 2,
+      "default_z": 16
+    },
+    {
+      "id": "clavicle_l",
+      "parent": "spine_thoracic",
+      "type": "driven_constraint",
+      "dof": 2,
+      "default_z": 18
+    },
+    {
+      "id": "scapula_l",
+      "parent": "spine_thoracic",
+      "type": "driven_constraint",
+      "dof": 2,
+      "default_z": 17
+    },
+    {
+      "id": "upper_arm_l",
+      "parent": "clavicle_l",
+      "type": "ik_fk_switch",
+      "dof": 3,
+      "default_z": 20
+    },
+    {
+      "id": "forearm_l",
+      "parent": "upper_arm_l",
+      "type": "ik_fk_twist",
+      "dof": 2,
+      "default_z": 21
+    },
+    {
+      "id": "wrist_l",
+      "parent": "forearm_l",
+      "type": "spring_overlap",
+      "dof": 2,
+      "default_z": 22
+    },
+    {
+      "id": "hand_l",
+      "parent": "wrist_l",
+      "type": "swap_or_5chain",
+      "dof": 15,
+      "default_z": 23
+    },
+    {
+      "id": "clavicle_r",
+      "parent": "spine_thoracic",
+      "type": "driven_constraint",
+      "dof": 2,
+      "default_z": 4
+    },
+    {
+      "id": "scapula_r",
+      "parent": "spine_thoracic",
+      "type": "driven_constraint",
+      "dof": 2,
+      "default_z": 3
+    },
+    {
+      "id": "upper_arm_r",
+      "parent": "clavicle_r",
+      "type": "ik_fk_switch",
+      "dof": 3,
+      "default_z": 5
+    },
+    {
+      "id": "forearm_r",
+      "parent": "upper_arm_r",
+      "type": "ik_fk_twist",
+      "dof": 2,
+      "default_z": 6
+    },
+    {
+      "id": "wrist_r",
+      "parent": "forearm_r",
+      "type": "spring_overlap",
+      "dof": 2,
+      "default_z": 7
+    },
+    {
+      "id": "hand_r",
+      "parent": "wrist_r",
+      "type": "swap_or_5chain",
+      "dof": 15,
+      "default_z": 8
+    },
+    {
+      "id": "thigh_l",
+      "parent": "pelvis_root",
+      "type": "ik_chain",
+      "dof": 3,
+      "default_z": 16
+    },
+    {
+      "id": "shin_l",
+      "parent": "thigh_l",
+      "type": "ik_hinge",
+      "dof": 1,
+      "default_z": 17
+    },
+    {
+      "id": "foot_l",
+      "parent": "shin_l",
+      "type": "reverse_foot_ik",
+      "dof": 3,
+      "default_z": 18
+    },
+    {
+      "id": "toes_l",
+      "parent": "foot_l",
+      "type": "reverse_foot_pivot",
+      "dof": 1,
+      "default_z": 18
+    },
+    {
+      "id": "thigh_r",
+      "parent": "pelvis_root",
+      "type": "ik_chain",
+      "dof": 3,
+      "default_z": 7
+    },
+    {
+      "id": "shin_r",
+      "parent": "thigh_r",
+      "type": "ik_hinge",
+      "dof": 1,
+      "default_z": 8
+    },
+    {
+      "id": "foot_r",
+      "parent": "shin_r",
+      "type": "reverse_foot_ik",
+      "dof": 3,
+      "default_z": 9
+    },
+    {
+      "id": "toes_r",
+      "parent": "foot_r",
+      "type": "reverse_foot_pivot",
+      "dof": 1,
+      "default_z": 9
+    }
+  ]
+}

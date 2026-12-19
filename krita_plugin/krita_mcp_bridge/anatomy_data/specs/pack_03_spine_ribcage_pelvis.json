@@ -1,0 +1,90 @@
+{
+  "pack_id": "pack_03_spine_ribcage_pelvis",
+  "pack_number": 3,
+  "title": "Human Spine, Ribcage & Pelvis Mechanics",
+  "sheet_uri": "anatomy://sheets/pack_03_spine_ribcage_pelvis.png",
+  "primary_bones": [
+    "pelvis_root",
+    "spine_lumbar",
+    "spine_thoracic"
+  ],
+  "joints": [
+    {
+      "name": "thoracolumbar_spine",
+      "dof": 3,
+      "rom_deg": {
+        "forward_flexion": [
+          0,
+          50
+        ],
+        "backward_extension": [
+          -25,
+          0
+        ],
+        "lateral_bend": [
+          -30,
+          30
+        ],
+        "axial_counter_rotation": [
+          -45,
+          45
+        ]
+      },
+      "volume_conservation": "sx * sy = 1.0 in 2D squash and stretch"
+    }
+  ],
+  "key_poses": [
+    {
+      "index": 1,
+      "name": "neutral_posture",
+      "notes": "Balanced alignment, natural double-S spinal curve, ribcage and pelvis blocks stacked"
+    },
+    {
+      "index": 2,
+      "name": "forward_c_curve_flexion",
+      "angles_deg": {
+        "spine_lumbar": 28,
+        "spine_thoracic": 22
+      },
+      "notes": "Anterior compression, posterior stretch"
+    },
+    {
+      "index": 3,
+      "name": "backward_extension",
+      "angles_deg": {
+        "spine_lumbar": -15,
+        "spine_thoracic": -10
+      },
+      "notes": "Thoracic arching, spinal extension limit ~25 deg"
+    },
+    {
+      "index": 4,
+      "name": "contrapposto_counter_rotation",
+      "angles_deg": {
+        "pelvis_tilt": -12,
+        "shoulder_axis_tilt": 12,
+        "spine_twist": 20
+      },
+      "notes": "Opposing shoulder and hip axes, lateral S-curve, weight shift over supporting hip"
+    },
+    {
+      "index": 5,
+      "name": "breathing_ribcage_expansion",
+      "scale": {
+        "ribcage_sx": 1.06,
+        "ribcage_sy": 1.04
+      },
+      "notes": "Ribcage expands outward and upward on inhale; compresses inward on exhale"
+    }
+  ],
+  "animation_rules": [
+    "Pelvis acts as the root of motion and global Center of Mass.",
+    "Counter-rotate shoulder and hip axes during walks, runs, and contrapposto poses.",
+    "Animate spinal bends as a successive wave from pelvis to chest; preserve constant torso area (sx * sy = 1)."
+  ],
+  "paired_packs": [
+    "pack_04_shoulder_clavicle",
+    "pack_07_lower_body_walk",
+    "pack_10_fighting_aggressor"
+  ]
+}

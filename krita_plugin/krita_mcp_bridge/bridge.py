@@ -2810,6 +2810,143 @@ def _handle_storyboard_read(payload):
     return {"ok": True, "fps": fps, "scenes": scenes}
 
 
+def _handle_extract_character_sheet(payload):
+    """1:1 character-sheet asset extraction (studio workflow step 1).
+
+    Detects panels on a character animation sheet, traces closed shapes +
+    ink strokes, draws them as editable vector asset layers in a new Krita
+    document (saved .kra), and writes asset_manifest.json with rig-ready
+    bones (canvas coords) for krita_animate_rig. Runs on main thread."""
+    try:
+        from . import sheet_extract
+    except Exception:
+        import sheet_extract  # type: ignore
+    from PIL import Image as _PILImage
+
+    image_path = str(payload.get("imagePath") or "")
+    out_dir = str(payload.get("outDir") or "")
+    if not image_path or not os.path.isfile(image_path):
+        raise BridgeHttpError(400, "imagePath (existing sheet image) is required")
+    if not out_dir:
+        raise BridgeHttpError(400, "outDir is required")
+    img = _PILImage.open(image_path).convert("RGB")
+    asset = sheet_extract.extract_sheet(
+        img,
+        rig_width=int(payload.get("rigWidth", 1080) or 1080),
+        rig_height=int(payload.get("rigHeight", 1350) or 1350),
+        rig_scale=float(payload.get("rigScale", 3.0) or 3.0),
+    )
+    os.makedirs(out_dir, exist_ok=True)
+    doc_name = str(payload.get("docName") or "sheet_assets")
+    sw, sh = img.size
+    sdoc = min(1.0, 2048.0 / max(sw, sh)) if max(sw, sh) > 0 else 1.0
+    dw, dh = max(16, int(sw * sdoc)), max(16, int(sh * sdoc))
+    _handle_document_create({"name": doc_name, "width": dw, "height": dh,
+                             "resolution": 150, "bgColor": "#FFFFFF"})
+    doc = _get_active_doc()
+    qimg = QImage(img.tobytes(), sw, sh, sw * 3, QImage.Format_RGB888).copy()
+    if sdoc != 1.0:
+        qimg = qimg.scaled(dw, dh)
+    _write_qimage_to_layer(doc, "SHEET_REF", qimg.convertToFormat(QImage.Format_RGBA8888))
+
+    def _scaled(cmds):
+        out = []
+        for c in cmds:
+            nc = dict(c)
+            nc["points"] = [[round(x * sdoc, 1), round(y * sdoc, 1)] for x, y in c["points"]]
+            if nc["type"] == "polyline":
+                nc["strokeWidth"] = round(float(c.get("strokeWidth", 3)) * sdoc, 1)
+            out.append(nc)
+        return out
+
+    def _svg_for(cmds):
+        body = sheet_extract.shapes_to_svg(_scaled(cmds))
+        return ('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" '
+                'viewBox="0 0 %d %d">%s</svg>' % (dw, dh, dw, dh, body))
+
+    layers = []
+    for zone in ("torso", "armL", "armR", "legL", "legR", "eyes_open", "mouth_X"):
+        cmds = (asset.get("sheetBones") or {}).get(zone) or []
+        if not cmds:
+            continue
+        _draw_svg("ASSET_Front_" + zone, _svg_for(cmds), True)
+        layers.append("ASSET_Front_" + zone)
+    for i, hand in enumerate(asset.get("hands") or []):
+        _draw_svg("ASSET_Hand_%d" % i, _svg_for(hand["cmds"]), True)
+        layers.append("ASSET_Hand_%d" % i)
+
+    manifest_path = os.path.join(out_dir, "asset_manifest.json")
+    with open(manifest_path, "w", encoding="utf-8") as fh:
+        json.dump(asset, fh)
+    kra_path = os.path.join(out_dir, "sheet_assets.kra")
+    export_warning = None
+    try:
+        _handle_document_export({"path": kra_path, "format": "kra"})
+    except Exception as exc:
+        kra_path = None
+        export_warning = str(exc)
+    poses = [p for p in asset.get("panels") or [] if p.get("kind") == "pose"]
+    faces = [p for p in asset.get("panels") or [] if p.get("kind") == "face"]
+    return {"ok": True, "manifestPath": manifest_path, "kraPath": kra_path,
+            "exportWarning": export_warning, "layersCreated": layers,
+            "panels": {"poses": len(poses), "faces": len(faces),
+                       "hands": len(asset.get("hands") or [])},
+            "colors": asset.get("colors") or {}, "pivots": asset.get("pivots") or {}}
+
+
+def _handle_anatomy(payload):
+    """Animation anatomy library + kinematics (absorbed bundle).
+
+    Actions: catalog | master_rig | spec | validate | ik | shoulder_rhythm |
+    easing_presets. Runs on the HTTP thread (pure Python, no Qt/Krita)."""
+    try:
+        from . import anatomy
+    except Exception:
+        import anatomy  # type: ignore
+    payload = payload or {}
+    action = str(payload.get("action") or "catalog").strip().lower()
+    try:
+        if action == "catalog":
+            packs = anatomy.catalog()
+            return {"ok": True, "count": len(packs), "packs": packs}
+        if action == "master_rig":
+            return {"ok": True, "masterRig": anatomy.master_rig()}
+        if action == "spec":
+            return {"ok": True, "spec": anatomy.spec(payload.get("packId"))}
+        if action == "validate":
+            res = anatomy.validate_pose(
+                payload.get("poseAngles") or {},
+                com_x=payload.get("comX"),
+                support_span=payload.get("supportSpan"),
+                is_dynamic_motion=bool(payload.get("isDynamicMotion", False)),
+                allow_smear=bool(payload.get("allowSmear", False)),
+                pack_id=payload.get("packId"),
+            )
+            return {"ok": True, **res}
+        if action == "ik":
+            res = anatomy.solve_two_bone_ik(
+                payload.get("root") or [0, 0],
+                payload.get("target") or [0, 0],
+                float(payload.get("upperLen", 100)),
+                float(payload.get("lowerLen", 100)),
+                bend_sign=int(payload.get("bendSign", 1) or 1),
+                allow_stretch=bool(payload.get("allowStretch", False)),
+            )
+            return {"ok": True, **res}
+        if action == "shoulder_rhythm":
+            return {"ok": True, **anatomy.solve_shoulder_rhythm(
+                payload.get("armElevationDeg", 0))}
+        if action == "easing_presets":
+            return {"ok": True, **anatomy.timing_presets()}
+        raise BridgeHttpError(400, "Unknown anatomy action: %s" % action)
+    except BridgeHttpError:
+        raise
+    except ValueError as exc:
+        raise BridgeHttpError(400, str(exc))
+    except FileNotFoundError as exc:
+        raise BridgeHttpError(404, str(exc))
+
+
 def _handle_crop_layers(payload):
     """Crop paint layers to their content bounds (P5 memory hygiene).
 
@@ -3660,6 +3797,10 @@ class Handler(BaseHTTPRequestHandler):
             self._run_direct(_RIG_MANAGER.cancel, payload.get("jobId"))
         elif path == "/storyboard/read":
             self._dispatch(_handle_storyboard_read, payload)
+        elif path == "/reference/extract_sheet":
+            self._dispatch(_handle_extract_character_sheet, payload)
+        elif path == "/anatomy":
+            self._run_direct(_handle_anatomy, payload)
         elif path == "/layer/crop_content":
             self._dispatch(_handle_crop_layers, payload)
         elif path == "/animation/rig":

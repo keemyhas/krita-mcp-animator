@@ -201,6 +201,14 @@ EASING_BEZIER_PRESETS = {
     "ease_out_bezier": (0.0, 0.0, 0.58, 1.0),
     "ease_in_out_bezier": (0.42, 0.0, 0.58, 1.0),
     "overshoot_bezier": (0.34, 1.56, 0.64, 1.0),
+    # Animation-anatomy timing presets (absorbed from the Animation Anatomy
+    # MCP bundle interpolator): animator shorthand usable anywhere an easing
+    # name is accepted (rig keyframes, camera, morph, tween).
+    "anticipation": (0.60, -0.35, 0.75, 0.05),   # pulls back before launching
+    "snap_attack": (0.10, 0.90, 0.20, 1.00),     # fast explosive extension
+    "heavy_settle": (0.22, 1.18, 0.36, 1.00),    # subtle overshoot & settle
+    "blink_close": (0.55, 0.05, 0.95, 0.35),     # fast eyelid shut
+    "blink_open": (0.15, 0.75, 0.35, 1.00),      # slower smooth eyelid open
 }
 
 
@@ -259,6 +267,8 @@ def evaluate_easing(spec, t):
         name = spec.get("preset") or spec.get("name") or "ease_in_out"
         return evaluate_easing(str(name), t)
     m = str(spec).strip().lower()
+    if m == "step_hold":
+        return 0.0 if t < 1.0 else 1.0
     if m in EASING_BEZIER_PRESETS:
         x1, y1, x2, y2 = EASING_BEZIER_PRESETS[m]
         return cubic_bezier_y(t, x1, y1, x2, y2)

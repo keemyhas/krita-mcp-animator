@@ -19,6 +19,8 @@ const curveOpsPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "cur
 const passExportPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "pass_export.py");
 const shotScaffoldPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "shot_scaffold.py");
 const fillOpsPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "fill_ops.py");
+const sheetExtractPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "sheet_extract.py");
+const anatomyPath = path.join(rootDir, "krita_plugin", "krita_mcp_bridge", "anatomy.py");
 
 // 1. Node syntax check + setup dry-run check
 execFileSync(process.execPath, ["--check", serverPath], { stdio: "inherit" });
@@ -33,10 +35,10 @@ for (const pyBin of ["python3", "python"]) {
   try {
     execFileSync(
       pyBin,
-      ["-m", "py_compile", bridgePath, safetyPath, layerAnimPath, visualQaPath, renderJobsPath, studioRigPath, studioCompPath, sakugaFxPath, curveOpsPath, passExportPath, shotScaffoldPath, fillOpsPath],
+      ["-m", "py_compile", bridgePath, safetyPath, layerAnimPath, visualQaPath, renderJobsPath, studioRigPath, studioCompPath, sakugaFxPath, curveOpsPath, passExportPath, shotScaffoldPath, fillOpsPath, sheetExtractPath, anatomyPath],
       { stdio: "pipe" }
     );
-    console.log(`[PASS] all 12 Krita bridge Python modules syntax valid (${pyBin})`);
+    console.log(`[PASS] all 14 Krita bridge Python modules syntax valid (${pyBin})`);
     pyChecked = true;
     break;
   } catch {
@@ -97,7 +99,7 @@ assert.equal(responses[0].result.serverInfo.name, "krita-mcp-animator");
 assert.deepEqual(responses[1].result, {});
 
 const tools = responses[2].result.tools;
-assert.equal(tools.length, 51, `Expected 51 default MCP tools (Python opt-in hidden), got ${tools.length}`);
+assert.equal(tools.length, 53, `Expected 53 default MCP tools (Python opt-in hidden), got ${tools.length}`);
 
 const expectedTools = [
   "krita_health",
@@ -151,6 +153,8 @@ const expectedTools = [
   "krita_analyze_reference",
   "krita_compare_reference",
   "krita_trace_reference_layers",
+  "krita_extract_character_sheet",
+  "krita_anatomy",
 ];
 
 const toolNames = new Set(tools.map((t) => t.name));
@@ -160,7 +164,7 @@ for (const expected of expectedTools) {
 }
 
 const resources = responses[3].result.resources;
-assert.equal(resources.length, 8, `Expected 8 MCP resources, got ${resources.length}`);
+assert.equal(resources.length, 9, `Expected 9 MCP resources, got ${resources.length}`);
 const readText = responses[4].result.contents?.[0]?.text || "";
 assert.ok(readText.includes("Preston Blair"), "Reference resource content did not load expected markdown");
 

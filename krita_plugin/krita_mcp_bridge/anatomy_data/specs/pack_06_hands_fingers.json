@@ -1,0 +1,166 @@
+{
+  "pack_id": "pack_06_hands_fingers",
+  "pack_number": 6,
+  "title": "Human Hand Poses & Finger Mechanics",
+  "sheet_uri": "anatomy://sheets/pack_06_hands_fingers.png",
+  "primary_bones": [
+    "wrist_l",
+    "hand_l",
+    "wrist_r",
+    "hand_r"
+  ],
+  "joints": [
+    {
+      "name": "mcp_knuckle",
+      "dof": 2,
+      "rom_deg": {
+        "flexion": [
+          0,
+          90
+        ],
+        "abduction": [
+          -15,
+          25
+        ]
+      }
+    },
+    {
+      "name": "pip_mid_joint",
+      "dof": 1,
+      "rom_deg": {
+        "flexion": [
+          0,
+          100
+        ]
+      }
+    },
+    {
+      "name": "dip_tip_joint",
+      "dof": 1,
+      "rom_deg": {
+        "flexion": [
+          0,
+          70
+        ]
+      }
+    },
+    {
+      "name": "thumb_cmc_saddle",
+      "dof": 2,
+      "rom_deg": {
+        "opposition": [
+          0,
+          60
+        ],
+        "abduction": [
+          0,
+          50
+        ]
+      }
+    }
+  ],
+  "pose_library": [
+    {
+      "index": 1,
+      "name": "relaxed_natural_curve",
+      "curl_pct": {
+        "index": 0.22,
+        "middle": 0.3,
+        "ring": 0.4,
+        "pinky": 0.5
+      },
+      "notes": "Natural palm arch and progressive finger cascade"
+    },
+    {
+      "index": 2,
+      "name": "tight_fist",
+      "curl_pct": {
+        "index": 1.0,
+        "middle": 1.0,
+        "ring": 1.0,
+        "pinky": 1.0
+      },
+      "notes": "Thumb tucked securely across middle phalanges"
+    },
+    {
+      "index": 3,
+      "name": "pointing_finger",
+      "curl_pct": {
+        "index": 0.0,
+        "middle": 0.9,
+        "ring": 0.95,
+        "pinky": 1.0
+      },
+      "notes": "Index extended cleanly, thumb bracing middle phalanx"
+    },
+    {
+      "index": 4,
+      "name": "thumb_index_precision_pinch",
+      "curl_pct": {
+        "index": 0.55,
+        "middle": 0.25,
+        "ring": 0.35,
+        "pinky": 0.45
+      },
+      "notes": "Clean O-shape contact point, trailing fingers staggered"
+    },
+    {
+      "index": 5,
+      "name": "wide_open_splay",
+      "curl_pct": {
+        "index": 0.0,
+        "middle": 0.0,
+        "ring": 0.0,
+        "pinky": 0.0
+      },
+      "abduction": 1.0,
+      "notes": "Maximum abduction, extended palm base"
+    },
+    {
+      "index": 6,
+      "name": "gripping_cylinder",
+      "curl_pct": {
+        "index": 0.65,
+        "middle": 0.68,
+        "ring": 0.7,
+        "pinky": 0.72
+      },
+      "notes": "Opposing thumb pressure wrapping cylinder"
+    },
+    {
+      "index": 7,
+      "name": "palm_up_open_gesture",
+      "curl_pct": {
+        "index": 0.12,
+        "middle": 0.16,
+        "ring": 0.22,
+        "pinky": 0.28
+      },
+      "notes": "Concave cupped palm arch, tiered ascending fingers"
+    }
+  ],
+  "stagger_timing": {
+    "finger_order": [
+      "pinky",
+      "ring",
+      "middle",
+      "index"
+    ],
+    "finger_lag_frames_24fps": 1,
+    "joint_wave_order": [
+      "mcp",
+      "pip",
+      "dip"
+    ],
+    "joint_lag_frames_24fps": 1
+  },
+  "animation_rules": [
+    "Fingers rarely curl in unison\u2014stagger timing sequentially from pinky to index and MCP -> PIP -> DIP.",
+    "Maintain natural concave palm arching (cupping) in all relaxed and grip poses.",
+    "Verify instantly readable silhouettes before detailing interior finger lines."
+  ],
+  "paired_packs": [
+    "pack_05_elbow_forearm_wrist",
+    "pack_10_fighting_aggressor"
+  ]
+}

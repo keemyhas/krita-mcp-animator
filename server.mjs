@@ -78,6 +78,13 @@ const RESOURCES = [
     mimeType: "text/markdown",
     file: "style-painter-turnarounds.md",
   },
+  {
+    uri: "krita://reference/anatomy-director",
+    name: "Animation Anatomy Director (Biomechanics, ROM Guardrails, IK & Timing Curves)",
+    description: "14 biomechanical packs (ROM limits, key poses, sequences, rules), 27-node 2.5D master rig, two-bone soft-IK + Pack 04 2:1 scapulohumeral shoulder rhythm, Center-of-Mass pose validation, and animator timing presets (anticipation, snap_attack, heavy_settle, blink_close/blink_open, step_hold) via krita_anatomy.",
+    mimeType: "text/markdown",
+    file: "anatomy-director.md",
+  },
 ];
 
 function log(...args) {
@@ -1606,6 +1613,49 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "krita_extract_character_sheet",
+    description:
+      "Studio workflow step 1 for character sheets: detect panels (turnaround poses, face close-ups, hand details) on a character animation sheet, trace them 1:1 into closed editable shapes + ink strokes, draw them as vector asset layers directly in a new Krita document (saved sheet_assets.kra), and write asset_manifest.json with palette, panel map, pivots, and rig-ready bones (canvas-mapped traced shapes assigned per bone) plus mouth viseme slots and blink shapes traced from the face panels. Run this FIRST whenever a reference sheet is given; then rig with krita_animate_rig using the manifest bones instead of hand-guessing anatomy.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        imagePath: { type: "string", description: "Absolute path to the character sheet image (PNG/JPG)." },
+        outDir: { type: "string", description: "Output directory for asset_manifest.json and sheet_assets.kra (required)." },
+        docName: { type: "string", description: "Name for the Krita asset document (default 'sheet_assets')." },
+        rigWidth: { type: "integer", minimum: 64, description: "Rig canvas width the traced bones are mapped onto (default 1080)." },
+        rigHeight: { type: "integer", minimum: 64, description: "Rig canvas height (default 1350)." },
+        rigScale: { type: "number", minimum: 0.5, maximum: 12, description: "Scale from sheet crop pixels to rig canvas pixels (default 3.0)." },
+      },
+      required: ["imagePath", "outDir"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "krita_anatomy",
+    description:
+      "Animation anatomy library + kinematics (absorbed Animation Anatomy & Rigging bundle v2.0). Actions: 'catalog' (list the 14 biomechanical packs: head/neck/eyes, face lip-sync, spine/pelvis, shoulder/clavicle, elbow/wrist, hands/fingers, walk, foot contact, run, fight aggressor/recipient, impact frames, defense, foreshortening), 'spec' (full pack JSON: joints + ROM degrees, key poses, timing sequences, animation rules), 'master_rig' (canonical 27-node 2.5D bone DAG), 'validate' (ROM limits + static Center-of-Mass balance guardrail; optional packId adds that pack's joints as '<joint>.<rom>' keys), 'ik' (analytic 2-bone soft-IK with anti-popping clamp; allowStretch=true for smear frames), 'shoulder_rhythm' (Pack 04 2:1 scapulohumeral coupling), 'easing_presets' (animator timing curves usable as keyframe easing, e.g. anticipation/snap_attack/heavy_settle/blink_close/blink_open).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["catalog", "spec", "master_rig", "validate", "ik", "shoulder_rhythm", "easing_presets"], description: "Operation to run (default 'catalog')." },
+        packId: { type: "string", description: "Pack id or number, e.g. 'pack_04_shoulder_clavicle', '04', or 'shoulder'. Required for 'spec'; optional for 'validate'." },
+        poseAngles: { type: "object", additionalProperties: { type: "number" }, description: "validate: joint -> degrees map. Base keys: neck_flexion, neck_lateral_tilt, neck_axial_rot, spine_flex_ext, shoulder_elevation, elbow_flexion, forearm_twist, hip_flex_ext, hip_abduction, knee_flexion, ankle_flex, ankle_inv_ev. With packId also '<joint_name>.<rom_name>' from that pack's spec." },
+        comX: { type: "number", description: "validate: Center of Mass x position (canvas px) for balance check." },
+        supportSpan: { type: "array", items: { type: "number" }, minItems: 2, maxItems: 2, description: "validate: [leftFootX, rightFootX] planted support span." },
+        isDynamicMotion: { type: "boolean", description: "validate: skip static CoM check during running/falling/impact." },
+        allowSmear: { type: "boolean", description: "validate: expand ROM limits 15% for smear/impact frames." },
+        root: { type: "array", items: { type: "number" }, minItems: 2, maxItems: 2, description: "ik: [x, y] upper-bone origin (shoulder or hip)." },
+        target: { type: "array", items: { type: "number" }, minItems: 2, maxItems: 2, description: "ik: [x, y] end-effector target (wrist or ankle)." },
+        upperLen: { type: "number", minimum: 1, description: "ik: upper bone length (px)." },
+        lowerLen: { type: "number", minimum: 1, description: "ik: lower bone length (px)." },
+        bendSign: { type: "integer", enum: [-1, 1], description: "ik: elbow/knee bend direction (+1 or -1, default 1)." },
+        allowStretch: { type: "boolean", description: "ik: scale both bones to reach an out-of-range target (Pack 12 smear-frame override)." },
+        armElevationDeg: { type: "number", minimum: 0, maximum: 180, description: "shoulder_rhythm: arm elevation in degrees (0-180)." },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 function pickDefined(obj, keys) {
@@ -2762,6 +2812,26 @@ async function callTool(name, args) {
         "shapeSmoothIterations",
       ]);
       const r = await bridgeRequest("POST", "/reference/trace_layers", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(unwrapBridgeData(r)));
+    }
+
+    case "krita_extract_character_sheet": {
+      const body = pickDefined(a, [
+        "imagePath", "outDir", "docName", "rigWidth", "rigHeight", "rigScale",
+      ]);
+      const r = await bridgeRequest("POST", "/reference/extract_sheet", body);
+      if (!r.ok) return errorResult(r.error);
+      return okResult(stringifyResult(unwrapBridgeData(r)));
+    }
+
+    case "krita_anatomy": {
+      const body = pickDefined(a, [
+        "action", "packId", "poseAngles", "comX", "supportSpan", "isDynamicMotion",
+        "allowSmear", "root", "target", "upperLen", "lowerLen", "bendSign",
+        "allowStretch", "armElevationDeg",
+      ]);
+      const r = await bridgeRequest("POST", "/anatomy", body);
       if (!r.ok) return errorResult(r.error);
       return okResult(stringifyResult(unwrapBridgeData(r)));
     }

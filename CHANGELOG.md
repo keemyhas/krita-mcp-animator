@@ -2,6 +2,14 @@
 
 All notable changes to `krita-mcp-animator` are documented here.
 
+## [Unreleased]
+
+### Added
+- **Animation anatomy library + kinematics (`krita_anatomy`):** absorbed the Animation Anatomy & Rigging bundle — 14 bundled biomechanical packs (`anatomy_data/specs/pack_01..14.json`: joints/ROM degrees, key poses, sequences, rules), 27-node 2.5D `master_rig_hierarchy.json`, 15 rigged reference sheets in `assets/anatomy-sheets/`, analytic 2-bone soft-IK (anti-popping clamp + smear `allowStretch`), Pack 04 2:1 scapulohumeral shoulder rhythm, ROM + Center-of-Mass pose validator (`validate`), and `easing_presets`.
+- **Timing presets in the easing evaluator:** `anticipation`, `snap_attack`, `heavy_settle`, `blink_close`, `blink_open`, `step_hold` (usable anywhere an easing name is accepted).
+- **Reference resource `krita://reference/anatomy-director`:** distilled biomechanics playbook (pack catalog, ROM table, 20 rules, timing curves, workflow).
+- **Character-sheet extraction (`krita_extract_character_sheet`):** `sheet_extract.py` — panel detection (poses/faces/hands), 1:1 closed-shape + ink tracing, asset layers drawn in Krita, `asset_manifest.json` with rig-ready bones and traced mouth viseme slots (added earlier, noted here for completeness).
+
 ## [1.5.5] - 2026-12-19
 
 ### Added
